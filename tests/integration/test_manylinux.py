@@ -84,11 +84,11 @@ MUSLLINUX_IMAGES = {
 MUSLLINUX_PYTHON_IMAGE_ID = f"python:{PYTHON_IMAGE_TAG}-alpine"
 DEVTOOLSET = {
     "manylinux_2_17": "devtoolset-10",
-    "manylinux_2_28": "gcc-toolset-14",
+    "manylinux_2_28": "gcc-toolset-16",
     "manylinux_2_31": "devtoolset-not-present",
-    "manylinux_2_34": "gcc-toolset-14",
+    "manylinux_2_34": "gcc-toolset-16",
     "manylinux_2_35": "devtoolset-not-present",
-    "manylinux_2_39": "devtoolset-not-present",
+    "manylinux_2_39": "gcc-toolset-16",
     "musllinux_1_2": "devtoolset-not-present",
 }
 PATH_DIRS = [
@@ -599,6 +599,8 @@ class Anylinux:
         policy = anylinux.policy
         if anylinux.patcher != "patchelf":
             pytest.skip(reason="only when using patchelf")
+        if not policy.startswith(("manylinux_2_17_", "manylinux_2_31_", "manylinux_2_35_")):
+            pytest.skip(reason="binutils too recent for this patchelf version")
 
         # First build numpy from source as a naive linux wheel that is tied
         # to system libraries (blas, libgfortran...)
