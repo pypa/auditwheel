@@ -11,7 +11,7 @@ from pathlib import Path
 from subprocess import check_call
 from typing import TYPE_CHECKING
 
-from auditwheel.elfutils import elf_read_dt_needed, elf_read_rpaths
+from auditwheel.elfutils import elf_read_dt_needed
 from auditwheel.hashfile import hashfile
 from auditwheel.lddtree import LIBPYTHON_RE
 from auditwheel.policy import get_replace_platforms
@@ -67,6 +67,7 @@ def repair_wheel(
             f"found {len(dist_info_dirs)}: {dist_info_dirs}"
         )
         sbom_filepaths: list[Path] = []
+        script_shims: dict[Path, Path] = {}  # map needed for strip to get the actual ELF file
 
         # here, fn is a path to an ELF file (lib or executable) in
         # the wheel, and v['libs'] contains its required libs
@@ -105,6 +106,8 @@ def repair_wheel(
                 new_fn = fn
                 if _path_is_script(fn):
                     new_fn = _replace_elf_script_with_shim(match.group("name"), fn)
+                    patcher.update_elf_path(fn, new_fn)
+                    script_shims[fn] = new_fn
                 new_rpath = Path("$ORIGIN") / os.path.relpath(dest_dir, new_fn.parent)
                 append_rpath_within_wheel(new_fn, str(new_rpath), ctx.name, patcher)
 
@@ -112,22 +115,30 @@ def repair_wheel(
         # they may have internal dependencies (DT_NEEDED) on one another, so
         # we need to update those records so each now knows about the new
         # name of the other.
+        # we also clear or set RPATH depending on the presence of internal dependencies
         for _, path in soname_map.values():
-            needed = elf_read_dt_needed(path)
+            needed = elf_read_dt_needed(path)  # TODO perf, we already read those at some point
             replacements = []
             for n in needed:
                 if n in soname_map:
                     replacements.append((n, soname_map[n][0]))
             if replacements:
+                patcher.set_rpath(path, "$ORIGIN")
                 patcher.replace_needed(path, *replacements)
+            else:
+                patcher.clear_rpath(path)
+
+        # strip before applying ELF patches to reduce chances of an invalid ELF being produced
+        # as seen in https://github.com/pypa/auditwheel/issues/716
+        if strip:
+            libs_to_strip = [path for (_, path) in soname_map.values()]
+            extensions = [script_shims.get(path, path) for path in external_refs_by_fn]
+            strip_symbols(itertools.chain(libs_to_strip, extensions))
+
+        patcher.apply_updates()
 
         if update_tags:
             output_wheel = add_platforms(ctx, abis, get_replace_platforms(abis[0]))
-
-        if strip:
-            libs_to_strip = [path for (_, path) in soname_map.values()]
-            extensions = external_refs_by_fn.keys()
-            strip_symbols(itertools.chain(libs_to_strip, extensions))
 
         # If we grafted packages with identities we add an SBOM to the wheel.
         # We recalculate the checksum at this point because there can be
@@ -156,12 +167,8 @@ def copylib(src_path: Path, dest_dir: Path, patcher: ElfPatcher) -> tuple[str, P
 
     1) Copy the file from src_path to dest_dir/
     2) Rename the shared object from soname to soname.<unique>
-    3) If the library has a RUNPATH/RPATH, clear it and set RPATH to point to
-    its new location.
     """
     # Copy the a shared library from the system (src_path) into the wheel
-    # if the library has a RUNPATH/RPATH we clear it and set RPATH to point to
-    # its new location.
 
     with src_path.open("rb") as f:
         shorthash = hashfile(f)[:8]
@@ -175,16 +182,12 @@ def copylib(src_path: Path, dest_dir: Path, patcher: ElfPatcher) -> tuple[str, P
         return new_soname, dest_path
 
     logger.debug("Grafting: %s -> %s", src_path, dest_path)
-    rpaths = elf_read_rpaths(src_path)
     shutil.copy2(src_path, dest_path)
     statinfo = dest_path.stat()
     if not statinfo.st_mode & stat.S_IWRITE:
         dest_path.chmod(statinfo.st_mode | stat.S_IWRITE)
 
     patcher.set_soname(dest_path, new_soname)
-
-    if any(itertools.chain(rpaths["rpaths"], rpaths["runpaths"])):
-        patcher.set_rpath(dest_path, "$ORIGIN")
 
     return new_soname, dest_path
 

@@ -1,19 +1,18 @@
 from __future__ import annotations
 
-import importlib
 import json
 import os
 import sys
 import zipfile
 from argparse import Namespace
-from datetime import datetime, timezone
-from os.path import isabs
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
 import pytest
 
+import auditwheel.wheel_abi
 from auditwheel import lddtree, main_repair
 from auditwheel.architecture import Architecture
 from auditwheel.libc import Libc
@@ -21,68 +20,92 @@ from auditwheel.main import main
 from auditwheel.wheel_abi import NonPlatformWheelError, analyze_wheel_abi
 
 HERE = Path(__file__).parent.resolve()
+BUNDLED_WHEELS = HERE / ".." / "bundled-wheels"
 
 
 @pytest.mark.parametrize(
-    ("file", "external_libs", "exclude"),
+    ("file", "external_libs", "exclude", "env"),
     [
         (
             "cffi-1.5.0-cp27-none-linux_x86_64.whl",
             {"libffi.so.5", "libpython2.7.so.1.0"},
             frozenset(),
+            None,
         ),
         (
             "cffi-1.5.0-cp27-none-linux_x86_64.whl",
             set(),
             frozenset(["libffi.so.5", "libpython2.7.so.1.0"]),
+            None,
         ),
         (
             "cffi-1.5.0-cp27-none-linux_x86_64.whl",
             {"libffi.so.5", "libpython2.7.so.1.0"},
             frozenset(["libffi.so.noexist", "libnoexist.so.*"]),
+            None,
         ),
         (
             "cffi-1.5.0-cp27-none-linux_x86_64.whl",
             {"libpython2.7.so.1.0"},
             frozenset(["libffi.so.[4,5]"]),
+            None,
         ),
         (
             "cffi-1.5.0-cp27-none-linux_x86_64.whl",
             {"libffi.so.5", "libpython2.7.so.1.0"},
             frozenset(["libffi.so.[6,7]"]),
+            None,
         ),
         (
             "cffi-1.5.0-cp27-none-linux_x86_64.whl",
             {"libpython2.7.so.1.0"},
             frozenset([f"{HERE}/*"]),
+            "LD_LIBRARY_PATH",
+        ),
+        (
+            "cffi-1.5.0-cp27-none-linux_x86_64.whl",
+            {"libpython2.7.so.1.0"},
+            frozenset([f"{HERE}/*"]),
+            "AUDITWHEEL_LD_LIBRARY_PATH",
+        ),
+        (
+            "cffi-1.5.0-cp27-none-linux_x86_64.whl",
+            {"libffi.so.5", "libpython2.7.so.1.0"},
+            frozenset([f"{HERE}/*"]),
+            None,
         ),
         (
             "cffi-1.5.0-cp27-none-linux_x86_64.whl",
             {"libpython2.7.so.1.0"},
             frozenset(["libffi.so.*"]),
+            None,
         ),
-        ("cffi-1.5.0-cp27-none-linux_x86_64.whl", set(), frozenset(["*"])),
+        ("cffi-1.5.0-cp27-none-linux_x86_64.whl", set(), frozenset(["*"]), None),
         (
             "python_snappy-0.5.2-pp260-pypy_41-linux_x86_64.whl",
             {"libsnappy.so.1"},
             frozenset(),
+            None,
         ),
     ],
 )
-def test_analyze_wheel_abi(file, external_libs, exclude):
-    # If exclude libs contain path, LD_LIBRARY_PATH need to be modified to find the libs
-    # `lddtree.load_ld_paths` needs to be reloaded for it's `lru_cache`-ed.
-    modify_ld_library_path = any(isabs(e) for e in exclude)
+def test_analyze_wheel_abi(file, external_libs, exclude, env):
+    # If exclude libs contain path, the parametrized environment variable "env" needs to be
+    # modified to find the libs
+
+    lddtree.load_ld_paths.cache_clear()
+    auditwheel.wheel_abi.get_wheel_elfdata.cache_clear()
 
     with pytest.MonkeyPatch.context() as cp:
-        if modify_ld_library_path:
-            cp.setenv("LD_LIBRARY_PATH", f"{HERE}")
-            importlib.reload(lddtree)
+        cp.delenv("AUDITWHEEL_LD_LIBRARY_PATH", raising=False)
+        cp.delenv("LD_LIBRARY_PATH", raising=False)
+        if env:
+            cp.setenv(env, f"{HERE}")
 
         winfo = analyze_wheel_abi(
             Libc.GLIBC,
             Architecture.x86_64,
-            HERE / file,
+            BUNDLED_WHEELS / file,
             exclude,
             disable_isa_ext_check=False,
             allow_graft=True,
@@ -91,15 +114,15 @@ def test_analyze_wheel_abi(file, external_libs, exclude):
             f"{HERE}, {exclude}, {os.environ}"
         )
 
-    if modify_ld_library_path:
-        importlib.reload(lddtree)
+    lddtree.load_ld_paths.cache_clear()
+    auditwheel.wheel_abi.get_wheel_elfdata.cache_clear()
 
 
 def test_analyze_wheel_abi_pyfpe():
     winfo = analyze_wheel_abi(
         Libc.GLIBC,
         Architecture.x86_64,
-        HERE / "fpewheel-0.0.0-cp35-cp35m-linux_x86_64.whl",
+        BUNDLED_WHEELS / "fpewheel-0.0.0-cp35-cp35m-linux_x86_64.whl",
         frozenset(),
         disable_isa_ext_check=False,
         allow_graft=True,
@@ -111,8 +134,36 @@ def test_analyze_wheel_abi_pyfpe():
     assert winfo.overall_policy.name == "linux_x86_64"
 
 
+@pytest.mark.parametrize(
+    ("alias", "canonical"),
+    [
+        ("manylinux1", "manylinux_2_5"),
+        ("manylinux2010", "manylinux_2_12"),
+        ("manylinux2014", "manylinux_2_17"),
+    ],
+)
+def test_analyze_wheel_abi_graft_policy_alias(alias, canonical):
+    wheel = BUNDLED_WHEELS / "cffi-1.5.0-cp27-none-linux_x86_64.whl"
+    results = [
+        analyze_wheel_abi(
+            Libc.GLIBC,
+            Architecture.x86_64,
+            wheel,
+            frozenset(),
+            disable_isa_ext_check=False,
+            allow_graft=True,
+            requested_policy_base_name=policy,
+        )
+        for policy in (alias, canonical)
+    ]
+    aliased, canonical_result = results
+    assert canonical_result.external_refs[f"{canonical}_x86_64"].libs
+    assert canonical_result.graft_policy > canonical_result.policies.linux
+    assert aliased.graft_policy == canonical_result.graft_policy
+
+
 def test_show_wheel_abi_pyfpe(monkeypatch, capsys):
-    wheel = str(HERE / "fpewheel-0.0.0-cp35-cp35m-linux_x86_64.whl")
+    wheel = str(BUNDLED_WHEELS / "fpewheel-0.0.0-cp35-cp35m-linux_x86_64.whl")
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(Architecture, "detect", lambda: Architecture.x86_64)
     monkeypatch.setattr(sys, "argv", ["auditwheel", "show", wheel])
@@ -126,7 +177,7 @@ def test_analyze_wheel_abi_bad_architecture():
         analyze_wheel_abi(
             Libc.GLIBC,
             Architecture.aarch64,
-            HERE / "fpewheel-0.0.0-cp35-cp35m-linux_x86_64.whl",
+            BUNDLED_WHEELS / "fpewheel-0.0.0-cp35-cp35m-linux_x86_64.whl",
             frozenset(),
             disable_isa_ext_check=False,
             allow_graft=True,
@@ -137,7 +188,7 @@ def test_analyze_wheel_abi_static_exe(caplog):
     result = analyze_wheel_abi(
         None,
         None,
-        HERE
+        BUNDLED_WHEELS
         / "patchelf-0.17.2.1-py2.py3-none-manylinux_2_5_x86_64.manylinux1_x86_64.musllinux_1_1_x86_64.whl",  # noqa: E501
         frozenset(),
         disable_isa_ext_check=False,
@@ -165,7 +216,7 @@ def test_analyze_wheel_abi_static_exe(caplog):
     ],
 )
 def test_wheel_source_date_epoch(timestamp, tmp_path, monkeypatch):
-    wheel_path = HERE / "arch-wheels/musllinux_1_2/testsimple-0.0.1-cp312-cp312-linux_x86_64.whl"
+    wheel = BUNDLED_WHEELS / "musllinux_1_2/testsimple-0.0.1-cp312-cp312-linux_x86_64.whl"
     wheel_output_path = tmp_path / "out"
     args = Namespace(
         LIB_SDIR=".libs",
@@ -174,10 +225,12 @@ def test_wheel_source_date_epoch(timestamp, tmp_path, monkeypatch):
         STRIP=False,
         UPDATE_TAGS=True,
         WHEEL_DIR=wheel_output_path,
-        WHEEL_FILE=[wheel_path],
+        WHEEL_FILE=[wheel],
         EXCLUDE=[],
+        LDPATHS=None,
         DISABLE_ISA_EXT_CHECK=False,
         ZIP_COMPRESSION_LEVEL=6,
+        PATCHER="none",
         cmd="repair",
         func=Mock(),
         prog="auditwheel",
@@ -189,12 +242,12 @@ def test_wheel_source_date_epoch(timestamp, tmp_path, monkeypatch):
     output_wheel, *_ = list(wheel_output_path.glob("*.whl"))
     with zipfile.ZipFile(output_wheel) as wheel_file:
         for file in wheel_file.infolist():
-            file_date_time = datetime(*file.date_time, tzinfo=timezone.utc)
+            file_date_time = datetime(*file.date_time, tzinfo=UTC)
             assert file_date_time.timestamp() == timestamp[1]
 
 
 def test_libpython(tmp_path, caplog):
-    wheel = HERE / "python_mscl-67.0.1.0-cp313-cp313-manylinux2014_aarch64.whl"
+    wheel = BUNDLED_WHEELS / "python_mscl-67.0.1.0-cp313-cp313-manylinux2014_aarch64.whl"
     args = Namespace(
         LIB_SDIR=".libs",
         ONLY_PLAT=False,
@@ -204,8 +257,10 @@ def test_libpython(tmp_path, caplog):
         WHEEL_DIR=tmp_path,
         WHEEL_FILE=[wheel],
         EXCLUDE=[],
+        LDPATHS=None,
         DISABLE_ISA_EXT_CHECK=False,
         ZIP_COMPRESSION_LEVEL=6,
+        PATCHER="patchelf",
         cmd="repair",
         func=Mock(),
         prog="auditwheel",
@@ -224,7 +279,7 @@ def test_main_lddtree(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     wheel_path = (
-        HERE
+        BUNDLED_WHEELS
         / "patchelf-0.17.2.1-py2.py3-none-manylinux_2_5_x86_64.manylinux1_x86_64.musllinux_1_1_x86_64.whl"  # noqa: E501
     )
     patchelf_path = tmp_path / "patchelf-0.17.2.1.data/scripts/patchelf"
@@ -267,7 +322,8 @@ def test_weak_symbols_not_blacklisted() -> None:
     result = analyze_wheel_abi(
         None,
         None,
-        HERE / "cryptography-46.0.3-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+        BUNDLED_WHEELS
+        / "cryptography-46.0.3-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
         frozenset(),
         disable_isa_ext_check=False,
         allow_graft=False,
@@ -275,3 +331,44 @@ def test_weak_symbols_not_blacklisted() -> None:
     assert result.policies.libc == Libc.GLIBC
     assert result.policies.architecture == Architecture.x86_64
     assert result.overall_policy.name == "manylinux_2_17_x86_64"
+
+
+def test_symbol_blacklist(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # wheel built using main@dda40c214e3db607b6ab31cd4cf9e3e5e1347937
+    # AUDITWHEEL_ARCH=x86_64 nox -s tests-3.10 -- \
+    #   'tests/integration/test_manylinux.py::TestManylinux::test_zlib_blacklist[manylinux_2_12]'
+    wheel = BUNDLED_WHEELS / "testzlib-0.0.1-cp310-cp310-linux_x86_64.whl"
+    result = analyze_wheel_abi(
+        None,
+        None,
+        wheel,
+        frozenset(),
+        disable_isa_ext_check=False,
+        allow_graft=False,
+    )
+    assert result.policies.libc == Libc.GLIBC
+    assert result.policies.architecture == Architecture.x86_64
+    assert result.overall_policy.name == "linux_x86_64"
+    assert result.blacklist_policy.name == "linux_x86_64"
+    assert result.sym_policy.name == "manylinux_2_12_x86_64"
+    assert result.graft_policy.name == "manylinux_2_5_x86_64"
+    assert result.machine_policy.name == "manylinux_2_5_x86_64"
+    assert result.pyfpe_policy.name == "manylinux_2_5_x86_64"
+    assert result.ref_policy.name == "manylinux_2_5_x86_64"
+    assert result.ucs_policy.name == "manylinux_2_5_x86_64"
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(Architecture, "detect", lambda: Architecture.x86_64)
+    monkeypatch.setattr(sys, "argv", ["auditwheel", "repair", str(wheel)])
+    with pytest.raises(SystemExit):
+        main()
+    captured = capsys.readouterr()
+    assert " because it depends on black-listed symbols" in captured.err.replace("\n", " ")
+
+    monkeypatch.setattr(sys, "argv", ["auditwheel", "-v", "show", str(wheel)])
+    assert main() == 0
+    captured = capsys.readouterr()
+    assert "black-listed symbol dependencies" in captured.out.replace("\n", " ")

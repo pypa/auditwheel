@@ -13,7 +13,7 @@ import nox
 
 nox.needs_version = ">=2025.2.9"
 
-PYTHON_ALL_VERSIONS = ["3.10", "3.11", "3.12", "3.13", "3.14"]
+PYTHON_ALL_VERSIONS = ["3.11", "3.12", "3.13", "3.14", "3.15"]
 RUNNING_CI = "TRAVIS" in os.environ or "GITHUB_ACTIONS" in os.environ
 
 wheel = ""
@@ -74,7 +74,7 @@ def _download_wheels_for_tests(session: nox.Session) -> None:
             "download",
             "--only-binary=:all:",
             "--no-deps",
-            "--dest=./tests/integration/",
+            "--dest=./tests/bundled-wheels/",
             f"--platform={platform_tag}",
             f"--implementation={python_tag[:2]}",
             f"--python-version={python_tag[2:]}",
@@ -95,10 +95,11 @@ def tests(session: nox.Session) -> None:
 
     if RUNNING_CI:
         posargs.extend(["--cov", "auditwheel", "--cov-config", "pyproject.toml"])
-        # pull manylinux images that will be used.
-        # this helps passing tests which would otherwise timeout.
-        for image in _docker_images(session):
-            session.run("docker", "pull", image, external=True)
+        if sys.platform != "darwin":
+            # pull manylinux images that will be used.
+            # this helps passing tests which would otherwise timeout.
+            for image in _docker_images(session):
+                session.run("docker", "pull", image, external=True)
 
     session.run("pytest", "-s", *posargs)
     if RUNNING_CI:
@@ -107,7 +108,7 @@ def tests(session: nox.Session) -> None:
         session.run("coverage", "xml", f"-ocoverage-{suffix}.xml")
 
 
-@nox.session(python=["3.10"], default=False)
+@nox.session(python=["3.11"], default=False)
 def build(session: nox.Session) -> None:
     session.install("build")
     tmp_dir = Path(session.create_tmp()) / "build-output"

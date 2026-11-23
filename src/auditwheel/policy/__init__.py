@@ -4,15 +4,17 @@ import json
 import logging
 import re
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from auditwheel.architecture import Architecture
 from auditwheel.elfutils import filter_undefined_symbols
 from auditwheel.error import InvalidLibcError
+from auditwheel.lddtree import LIBPYTHON_RE
 from auditwheel.libc import Libc
 from auditwheel.tools import is_subdir
+from auditwheel.wheeltools import android_api_level, get_wheel_platforms
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterable
@@ -21,19 +23,13 @@ if TYPE_CHECKING:
 
 _HERE = Path(__file__).parent
 _MUSL_POLICY_RE = re.compile(r"^musllinux_\d+_\d+$")
-# Match a versioned-symbol tag like "GLIBC_2.17", "ZLIB_NG_2.0.0",
-# "CXXABI_LDBL_1.3" or "OPENSSL_1_1_0" and capture the namespace
-# (everything before the trailing "_<numeric version>"). The version
-# tail is required to be numeric (with `.` or `_` separators) so
-# tags whose suffix is a word like "GLIBC_PRIVATE" don't match;
-# those fall back to the legacy partition-on-first-underscore split.
-_SYMBOL_VERSION_TAG_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_]*?)_(\d+(?:[._]\d+)*)$")
 
 logger = logging.getLogger(__name__)
 
 _POLICY_JSON_MAP = {
     Libc.GLIBC: _HERE / "manylinux-policy.json",
     Libc.MUSL: _HERE / "musllinux-policy.json",
+    Libc.ANDROID: _HERE / "android-policy.json",
 }
 
 
@@ -65,6 +61,7 @@ class WheelPolicies:
         *,
         libc: Libc,
         arch: Architecture,
+        wheel_fn: Path | None = None,
         musl_policy: str | None = None,
     ) -> None:
         if libc != Libc.MUSL and musl_policy is not None:
@@ -125,6 +122,35 @@ class WheelPolicies:
                 self._policies = [self._policies[0], self._policies[1]]
             assert len(self._policies) == 2, self._policies  # noqa: S101
 
+        elif self._libc_variant == Libc.ANDROID:
+            # Android wheels always have a platform tag with an API level (OS version). We won't
+            # change that tag, we'll only use it to determine which libraries need to be grafted.
+            if wheel_fn is None:
+                msg = "wheel_fn is required when selecting Android policies"
+                raise ValueError(msg)
+
+            platforms = get_wheel_platforms(wheel_fn.name)
+            if len(platforms) != 1:
+                msg = f"Android wheels must have exactly one platform tag, got {platforms}"
+                raise ValueError(msg)
+            platform = platforms[0]
+            api_level = android_api_level(platform)
+
+            # One or two new API levels are created every year, so the policy file only lists the
+            # levels in which the available libraries changed
+            # (https://developer.android.com/ndk/guides/stable_apis). We should use the policy with
+            # the highest API level that's less than or equal to the wheel's tag.
+            for p in self._policies:
+                if p.name.startswith("android") and android_api_level(p.name) <= api_level:
+                    # Rename the policy to match the existing tag, and remove all other policies.
+                    self._policies = [self.linux, replace(p, name=platform)]
+                    break
+            else:
+                # The minimum API level is 21, which was the first version to be officially
+                # supported by Python (see PEP 738).
+                msg = f"no Android policies match the platform tag {platform!r}"
+                raise ValueError(msg)
+
     def __iter__(self) -> Generator[Policy]:
         yield from self._policies
 
@@ -183,16 +209,11 @@ class WheelPolicies:
         required_vers: dict[str, set[str]] = {}
         for symbols in versioned_symbols.values():
             for symbol in symbols:
-                # Bucket the tag by namespace. Tags with a trailing
-                # numeric version (the common case) use the regex so
-                # multi-underscore namespaces like ZLIB_NG, CXXABI_LDBL,
-                # or LIBSSL_1_1 stay distinct from ZLIB / CXXABI / LIBSSL
-                # rather than being merged with them. Tags without a
-                # numeric tail (e.g. "GLIBC_PRIVATE", or fully bare
-                # tokens with no underscore) fall back to splitting on
-                # the first underscore so existing behavior is kept.
-                m = _SYMBOL_VERSION_TAG_RE.match(symbol)
-                sym_name = m.group(1) if m else symbol.partition("_")[0]
+                # zlib-ng's ZLIB_NG_* tags are unrelated to zlib's ZLIB_* ones
+                if symbol.startswith("ZLIB_NG_"):
+                    sym_name = "ZLIB_NG"
+                else:
+                    sym_name, _, _ = symbol.partition("_")
                 required_vers.setdefault(sym_name, set()).add(symbol)
         for p in self._policies[::-1]:
             policy_sym_vers = {
@@ -221,6 +242,9 @@ class WheelPolicies:
                     # 'ld64.so.2' on s390x
                     # 'ld64.so.1' on ppc64le
                     # 'ld-linux*' on other platforms
+                    continue
+                if self.libc == Libc.ANDROID and LIBPYTHON_RE.match(lib):
+                    # libpython dependencies are normal on Android.
                     continue
                 if lib in whitelist:
                     # exclude any libs in the whitelist

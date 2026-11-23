@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import itertools
 import json
 import logging
 import os
@@ -15,21 +16,24 @@ from typing import TYPE_CHECKING, Any
 
 import docker
 import pytest
-
-if TYPE_CHECKING:
-    from collections.abc import Generator
-
-    from docker.models.containers import Container
+from elftools.elf.dynamic import DynamicSection
 from elftools.elf.elffile import ELFFile
 
 from auditwheel.architecture import Architecture
 from auditwheel.libc import Libc
 from auditwheel.policy import WheelPolicies
 
+if TYPE_CHECKING:
+    from collections.abc import Generator
+
+    from docker.models.containers import Container
+
 logger = logging.getLogger(__name__)
 
+if "GITHUB_ACTIONS" in os.environ and sys.platform == "darwin":
+    pytest.skip("Docker is not available on GitHub Actions macOS runners", allow_module_level=True)
+
 PLATFORM = os.environ.get("AUDITWHEEL_ARCH", Architecture.detect().value)
-MANYLINUX2010_IMAGE_ID = f"quay.io/pypa/manylinux2010_{PLATFORM}:latest"
 MANYLINUX2014_IMAGE_ID = f"quay.io/pypa/manylinux2014_{PLATFORM}:latest"
 MANYLINUX_2_28_IMAGE_ID = f"quay.io/pypa/manylinux_2_28_{PLATFORM}:latest"
 MANYLINUX_2_31_IMAGE_ID = f"quay.io/pypa/manylinux_2_31_{PLATFORM}:latest"
@@ -38,7 +42,6 @@ MANYLINUX_2_35_IMAGE_ID = f"quay.io/pypa/manylinux_2_35_{PLATFORM}:latest"
 MANYLINUX_2_39_IMAGE_ID = f"quay.io/pypa/manylinux_2_39_{PLATFORM}:latest"
 if PLATFORM in {"i686", "x86_64"}:
     MANYLINUX_IMAGES = {
-        "manylinux_2_12": MANYLINUX2010_IMAGE_ID,
         "manylinux_2_17": MANYLINUX2014_IMAGE_ID,
         "manylinux_2_28": MANYLINUX_2_28_IMAGE_ID,
         "manylinux_2_34": MANYLINUX_2_34_IMAGE_ID,
@@ -73,14 +76,13 @@ DOCKER_CONTAINER_NAME = "auditwheel-test-anylinux"
 PYTHON_MAJ_MIN = [str(i) for i in sys.version_info[:2]]
 PYTHON_ABI_MAJ_MIN = "".join(PYTHON_MAJ_MIN)
 PYTHON_ABI = f"cp{PYTHON_ABI_MAJ_MIN}-cp{PYTHON_ABI_MAJ_MIN}"
-PYTHON_IMAGE_TAG = ".".join(PYTHON_MAJ_MIN) + ("-rc" if PYTHON_ABI_MAJ_MIN == "314" else "")
+PYTHON_IMAGE_TAG = ".".join(PYTHON_MAJ_MIN) + ("-rc" if PYTHON_ABI_MAJ_MIN == "316" else "")
 MANYLINUX_PYTHON_IMAGE_ID = f"python:{PYTHON_IMAGE_TAG}-slim-trixie"
 MUSLLINUX_IMAGES = {
     "musllinux_1_2": f"quay.io/pypa/musllinux_1_2_{PLATFORM}:latest",
 }
 MUSLLINUX_PYTHON_IMAGE_ID = f"python:{PYTHON_IMAGE_TAG}-alpine"
 DEVTOOLSET = {
-    "manylinux_2_12": "devtoolset-8",
     "manylinux_2_17": "devtoolset-10",
     "manylinux_2_28": "gcc-toolset-14",
     "manylinux_2_31": "devtoolset-not-present",
@@ -103,11 +105,11 @@ PATH = {k: ":".join(PATH_DIRS).format(devtoolset=v) for k, v in DEVTOOLSET.items
 WHEEL_CACHE_FOLDER = Path.home().joinpath(".cache", "auditwheel_tests")
 HERE = Path(__file__).parent.resolve(strict=True)
 NUMPY_VERSION_MAP = {
-    "310": "1.21.4",
     "311": "1.23.4",
     "312": "1.26.4",
     "313": "2.0.1",
     "314": "2.3.2",
+    "315": "2.5.3",
 }
 NUMPY_VERSION = NUMPY_VERSION_MAP[PYTHON_ABI_MAJ_MIN]
 ORIGINAL_NUMPY_WHEEL = f"numpy-{NUMPY_VERSION}-{PYTHON_ABI}-linux_{PLATFORM}.whl"
@@ -116,14 +118,18 @@ SHOW_RE = re.compile(
     flags=re.DOTALL,
 )
 TAG_RE = re.compile(r"^manylinux_(?P<major>[0-9]+)_(?P<minor>[0-9]+)_(?P<arch>\S+)$")
+ALLOWED_PATCHERS = ["patchelf"]
+if PLATFORM in {"aarch64", "i686", "x86_64"}:
+    ALLOWED_PATCHERS.append("lief-patchelf")
 
 
 class AnyLinuxContainer:
-    def __init__(self, policy: str, tag: str, container: Container, io_folder: Path):
+    def __init__(self, policy: str, tag: str, container: Container, io_folder: Path, patcher: str):
         self._policy = policy
         self._tag = tag
         self._container = container
         self._io_folder = io_folder
+        self._patcher = patcher
 
     @property
     def policy(self):
@@ -132,6 +138,10 @@ class AnyLinuxContainer:
     @property
     def io_folder(self):
         return self._io_folder
+
+    @property
+    def patcher(self):
+        return self._patcher
 
     def exec(
         self,
@@ -172,9 +182,10 @@ class AnyLinuxContainer:
         expected_retcode: int = 0,
         plat: str | None = None,
         only_plat: bool = True,
-        strip: bool = False,
+        strip: bool = True,  # default to True to reveal bad interactions between patchelf & strip
         library_paths: list[str] | None = None,
         excludes: list[str] | None = None,
+        use_none_patcher: bool = False,
     ) -> str:
         plat = plat or self._policy
         args = []
@@ -190,6 +201,8 @@ class AnyLinuxContainer:
             args.append("--strip")
         if excludes:
             args.extend(f"--exclude={exclude}" for exclude in excludes)
+        if use_none_patcher:
+            args.append("--patcher=none")
         args.append(f"/io/{wheel}")
         cmd = ["bash", "-c", " ".join(args)]
         return self.exec(cmd, expected_retcode=expected_retcode, coverage=True)
@@ -395,6 +408,7 @@ def tmp_docker_image(
     finally:
         client = image.client
         assert client is not None
+        assert image.id is not None
         client.images.remove(image.id)
 
 
@@ -433,7 +447,7 @@ def build_numpy(container: AnyLinuxContainer, output_dir: Path) -> str:
             # https://github.com/numpy/numpy/issues/27932
             fix_hwcap = "echo '#define HWCAP_S390_VX 2048' >> /usr/include/bits/hwcap.h"
             container.exec(f'sh -c "{fix_hwcap}"')
-    elif container.policy.startswith(("manylinux_2_12_", "manylinux_2_17_")):
+    elif container.policy.startswith("manylinux_2_17_"):
         if tuple(int(part) for part in NUMPY_VERSION.split(".")[:2]) >= (1, 26):
             pytest.skip("numpy>=1.26 requires openblas")
         container.exec("yum install -y atlas atlas-devel")
@@ -464,6 +478,33 @@ def build_numpy(container: AnyLinuxContainer, output_dir: Path) -> str:
 
 
 class Anylinux:
+    @staticmethod
+    def get_auditwheel_install_commands(patcher: str) -> list[str]:
+        commands = [
+            'git config --global --add safe.directory "/auditwheel_src"',
+            "pip install -U pip setuptools 'coverage[toml]>=7.13'",
+            "pip install -U -e /auditwheel_src",
+        ]
+        if patcher != "patchelf":
+            commands.append("pipx uninstall patchelf")
+        if patcher == "lief-patchelf":
+            lief_patchelf_file = {
+                "aarch64": "lief-tools-aarch64-unknown-linux-musl.zip",
+                "i686": "lief-tools-i686-unknown-linux-musl.zip",
+                "x86_64": "lief-tools-x86_64-unknown-linux-musl.zip",
+            }[PLATFORM]
+            lief_patchelf_url = "https://github.com/lief-project/LIEF/releases/download"
+            lief_patchelf_url = f"{lief_patchelf_url}/0.17.6/{lief_patchelf_file}"
+            commands.extend(
+                (
+                    f"curl -fsSLo /tmp/lief-tools.zip {lief_patchelf_url}",
+                    "bash -c 'cd /tmp && unzip /tmp/lief-tools.zip'",
+                    "mv -f /tmp/bin/lief-patchelf /usr/local/bin/",
+                    "chmod +x /usr/local/bin/lief-patchelf",
+                ),
+            )
+        return commands
+
     @pytest.fixture
     def io_folder(self, tmp_path):
         d = tmp_path / "io"
@@ -482,10 +523,10 @@ class Anylinux:
     @pytest.fixture
     def anylinux(
         self,
-        any_manylinux_img: tuple[str, str],
+        any_manylinux_img: tuple[str, str, str],
         io_folder: Path,
     ) -> Generator[AnyLinuxContainer, None, None]:
-        policy, manylinux_img = any_manylinux_img
+        policy, manylinux_img, patcher = any_manylinux_img
         env = {"PATH": PATH[policy]}
         with docker_container_ctx(manylinux_img, io_folder, env) as container:
             platform_tag = ".".join(
@@ -498,6 +539,7 @@ class Anylinux:
                 platform_tag,
                 container,
                 io_folder,
+                patcher,
             )
 
     def test_numpy(self, anylinux: AnyLinuxContainer, python: PythonContainer) -> None:
@@ -540,14 +582,39 @@ class Anylinux:
         # at once in the same Python program:
         python.run("import numpy; import foo")
 
+    @pytest.mark.skipif(PLATFORM == "riscv64", reason="'patchelf==0.14.5.0' not available")
+    def test_numpy_patchelf_min(self, anylinux: AnyLinuxContainer, python: PythonContainer) -> None:
+        # Integration test: repair numpy built from scratch with patchelf==0.14.5.0
+        policy = anylinux.policy
+        if anylinux.patcher != "patchelf":
+            pytest.skip(reason="only when using patchelf")
+
+        # First build numpy from source as a naive linux wheel that is tied
+        # to system libraries (blas, libgfortran...)
+        orig_wheel = build_numpy(anylinux, anylinux.io_folder)
+        assert orig_wheel == ORIGINAL_NUMPY_WHEEL
+        assert "manylinux" not in orig_wheel
+
+        anylinux.exec("pipx uninstall patchelf")
+        anylinux.exec("pipx install patchelf==0.14.5.0")
+
+        # Repair the wheel using the manylinux container
+        anylinux.repair(orig_wheel)
+        repaired_wheel = anylinux.check_wheel("numpy", version=NUMPY_VERSION)
+        assert_show_output(anylinux, repaired_wheel, policy, False)
+
+        # Check that the repaired numpy wheel can be installed and executed
+        # on a modern linux image.
+        python.install_wheel(repaired_wheel)
+        output = python.run("/auditwheel_src/tests/integration/quick_check_numpy.py")
+        assert output.strip() == "ok"
+
     def test_numpy_sbom(
         self,
         anylinux: AnyLinuxContainer,
         python: PythonContainer,
     ) -> None:
         policy = anylinux.policy
-        if policy.startswith("manylinux_2_12_"):
-            pytest.skip(f"whichprovides doesn't support {policy}")
 
         # Build and repair numpy
         orig_wheel = build_numpy(anylinux, anylinux.io_folder)
@@ -603,15 +670,15 @@ class Anylinux:
         assert sbom_tools[0]["name"] == "auditwheel"
         assert "version" in sbom_tools[0]
 
-        assert sbom_components[0] == {
-            "bom-ref": expected_numpy_purl,
-            "name": "numpy",
-            "purl": expected_numpy_purl,
-            "type": "library",
-            "version": NUMPY_VERSION,
+        library_bom_refs = [component["bom-ref"] for component in sbom_components]
+        assert expected_numpy_purl not in library_bom_refs
+        assert sbom_dependencies[0] == {
+            "ref": expected_numpy_purl,
+            "dependsOn": library_bom_refs,
         }
+        assert sbom_dependencies[1:] == [{"ref": bom_ref} for bom_ref in library_bom_refs]
 
-        component_purls = {component["purl"].split("@")[0] for component in sbom_components[1:]}
+        component_purls = {component["purl"].split("@")[0] for component in sbom_components}
         # Package URL prefixes must match for a policy.
         if policy.startswith("musllinux"):
             expected_purl_prefix = "pkg:apk/alpine/"
@@ -680,7 +747,7 @@ class Anylinux:
         isa_ext_check = policy != "manylinux_2_34_x86_64"
 
         # Repair the wheel using the appropriate manylinux container
-        anylinux.repair(orig_wheel, isa_ext_check=isa_ext_check)
+        anylinux.repair(orig_wheel, isa_ext_check=isa_ext_check, strip=True)
         repaired_wheel = anylinux.check_wheel("testpackage", python_abi="py3-none")
         assert_show_output(anylinux, repaired_wheel, policy, False, isa_ext_check)
 
@@ -723,7 +790,7 @@ class Anylinux:
         output = anylinux.show(orig_wheel, expected_retcode=1)
         assert "This does not look like a platform wheel" in output
 
-    @pytest.mark.parametrize("dtag", ["rpath", "runpath"])
+    @pytest.mark.parametrize("dtag", ["none", "rpath", "runpath"])
     def test_rpath(
         self,
         anylinux: AnyLinuxContainer,
@@ -733,23 +800,33 @@ class Anylinux:
         # Test building a wheel that contains an extension depending on a library
         # with RPATH or RUNPATH set.
         # Following checks are performed:
-        # - check if RUNPATH is replaced by RPATH
+        # - check if RUNPATH is replaced by RPATH if the library has other grafted deps
         # - check if RPATH location is correct, i.e. it is inside .libs directory
         #   where all gathered libraries are put
+        # - check a library with no deps has no RUNPATH/RPATH tags
 
         policy = anylinux.policy
 
         test_path = "/auditwheel_src/tests/integration/testrpath"
         orig_wheel = anylinux.build_wheel(test_path, env={"DTAG": dtag})
 
-        with HERE.joinpath("testrpath", "a", "liba.so").open("rb") as f:
-            elf = ELFFile(f)
-            dynamic = elf.get_section_by_name(".dynamic")
-            tags = {t.entry.d_tag for t in dynamic.iter_tags()}
-            assert f"DT_{dtag.upper()}" in tags
+        for lib in ["a", "b"]:
+            with HERE.joinpath("testrpath", lib, f"lib{lib}.so").open("rb") as f:
+                elf = ELFFile(f)
+                dynamic = elf.get_section_by_name(".dynamic")
+                assert isinstance(dynamic, DynamicSection)
+                tags = {t.entry.d_tag for t in dynamic.iter_tags()}
+                if dtag != "none":
+                    assert f"DT_{dtag.upper()}" in tags
+                else:
+                    assert "DT_RPATH" not in tags
+                    assert "DT_RUNPATH" not in tags
 
         # Repair the wheel using the appropriate manylinux container
-        anylinux.repair(orig_wheel, library_paths=[f"{test_path}/a"])
+        library_paths = [f"{test_path}/a"]
+        if dtag == "none":
+            library_paths.append(f"{test_path}/b")
+        anylinux.repair(orig_wheel, library_paths=library_paths)
         repaired_wheel = anylinux.check_wheel("testrpath")
         assert_show_output(anylinux, repaired_wheel, policy, False)
 
@@ -760,20 +837,25 @@ class Anylinux:
             libraries = tuple(name for name in w.namelist() if "testrpath.libs/lib" in name)
             assert len(libraries) == 2
             assert any(".libs/liba" in name for name in libraries)
+            assert any(".libs/libb" in name for name in libraries)
             for name in libraries:
                 with w.open(name) as f:
                     elf = ELFFile(io.BytesIO(f.read()))
                     dynamic = elf.get_section_by_name(".dynamic")
-                    assert (
-                        len(
-                            [t for t in dynamic.iter_tags() if t.entry.d_tag == "DT_RUNPATH"],
-                        )
-                        == 0
-                    )
+                    assert isinstance(dynamic, DynamicSection)
+                    # DT_RUNPATH shall be removed
+                    runpath_tags = [t for t in dynamic.iter_tags() if t.entry.d_tag == "DT_RUNPATH"]
+                    assert len(runpath_tags) == 0
+                    rpath_tags = [t for t in dynamic.iter_tags() if t.entry.d_tag == "DT_RPATH"]
                     if ".libs/liba" in name:
-                        rpath_tags = [t for t in dynamic.iter_tags() if t.entry.d_tag == "DT_RPATH"]
+                        # liba has a dependency on libb
+                        # DT_RPATH shall be overridden or written with "$ORIGIN"
                         assert len(rpath_tags) == 1
-                        assert rpath_tags[0].rpath == "$ORIGIN"
+                        assert rpath_tags[0].rpath == "$ORIGIN"  # type: ignore[attr-defined]
+                    if ".libs/libb" in name:
+                        # libb has no dependency
+                        # DT_RPATH shall be removed
+                        assert len(rpath_tags) == 0
 
     def test_partialresolution(self, anylinux: AnyLinuxContainer, python: PythonContainer) -> None:
 
@@ -801,6 +883,7 @@ class Anylinux:
                 with w.open(name) as f:
                     elf = ELFFile(io.BytesIO(f.read()))
                     dynamic = elf.get_section_by_name(".dynamic")
+                    assert isinstance(dynamic, DynamicSection)
                     runpath_tags = [t for t in dynamic.iter_tags() if t.entry.d_tag == "DT_RUNPATH"]
                     assert len(runpath_tags) == 0
                     rpath_tags = [t for t in dynamic.iter_tags() if t.entry.d_tag == "DT_RPATH"]
@@ -872,24 +955,6 @@ class Anylinux:
                     for name in w.namelist()
                 )
 
-    def test_strip(self, anylinux: AnyLinuxContainer, python: PythonContainer) -> None:
-        policy = anylinux.policy
-
-        test_path = "/auditwheel_src/tests/integration/sample_extension"
-        orig_wheel = anylinux.build_wheel(test_path)
-        assert orig_wheel.startswith("sample_extension-0.1.0")
-
-        # Repair the wheel using the appropriate manylinux container
-        anylinux.repair(orig_wheel, strip=True)
-
-        repaired_wheel = next(anylinux.io_folder.glob(f"*{policy}*.whl")).name
-
-        python.install_wheel(repaired_wheel)
-        output = python.run(
-            "from sample_extension import test_func; print(test_func(1))",
-        )
-        assert output.strip() == "2"
-
     def test_nonpy_rpath(
         self,
         anylinux: AnyLinuxContainer,
@@ -926,7 +991,7 @@ class Anylinux:
         # Repair the wheel using the appropriate manylinux container
         if policy.startswith("manylinux_2_28_"):
             with pytest.raises(CalledProcessError):
-                anylinux.repair(orig_wheel)
+                anylinux.repair(orig_wheel, use_none_patcher=True)
             # TODO if a "permissive" mode is implemented, add the relevant flag to the
             # repair_command here and drop the return statement below
             return
@@ -945,7 +1010,7 @@ class Anylinux:
     @pytest.mark.parametrize("isa_ext", ["x86-64-v2", "x86-64-v3", "x86-64-v4"])
     def test_isa_variants(self, anylinux: AnyLinuxContainer, isa_ext: str) -> None:
         policy = anylinux.policy
-        if policy.startswith(("manylinux_2_12_", "manylinux_2_17_")):
+        if policy.startswith("manylinux_2_17_"):
             pytest.skip("skip old gcc")
 
         test_path = "/auditwheel_src/tests/integration/testdependencies"
@@ -997,10 +1062,16 @@ class Anylinux:
             elif arch == Architecture.riscv64:
                 platform_tag = f"manylinux_2_31_{arch.value}"
             python_abi = "cp313-cp313"
-        test_path = f"/auditwheel_src/tests/integration/arch-wheels/{source}"
+        test_path = f"/auditwheel_src/tests/bundled-wheels/{source}"
         orig_wheel = f"testsimple-0.0.1-{python_abi}-linux_{arch.value}.whl"
         anylinux.exec(["cp", "-f", f"{test_path}/{orig_wheel}", f"/io/{orig_wheel}"])
-        anylinux.repair(orig_wheel, plat="auto", only_plat=False)
+        anylinux.repair(
+            orig_wheel,
+            plat="auto",
+            only_plat=False,
+            use_none_patcher=True,
+            strip=False,
+        )
         anylinux.check_wheel(
             "testsimple",
             python_abi=python_abi,
@@ -1016,30 +1087,27 @@ class TestManylinux(Anylinux):
         with tmp_docker_image(MANYLINUX_PYTHON_IMAGE_ID, commnds) as img_id:
             yield img_id
 
-    @pytest.fixture(scope="session", params=MANYLINUX_IMAGES.keys())
+    @pytest.fixture(
+        scope="session",
+        params=itertools.product(MANYLINUX_IMAGES.keys(), ALLOWED_PATCHERS),
+        ids=lambda arg: f"{arg[0]}-{arg[1].replace('-', '_')}",
+    )
     def any_manylinux_img(self, request):
-        """Each manylinux image, with auditwheel installed.
-
-        Plus up-to-date pip, setuptools and coverage
-        """
-        policy = request.param
-        check_set = {
-            "manylinux_2_12": {"38", "39", "310"},
-        }.get(policy)
-        if check_set and PYTHON_ABI_MAJ_MIN not in check_set:
-            pytest.skip(f"{policy} images do not support cp{PYTHON_ABI_MAJ_MIN}")
-
+        """Each manylinux image, with auditwheel installed."""
+        policy, patcher = request.param
         base = MANYLINUX_IMAGES[policy]
         env = {"PATH": PATH[policy]}
-        commands = [
-            'git config --global --add safe.directory "/auditwheel_src"',
-            "pip install -U pip setuptools 'coverage[toml]>=7.13'",
-            "pip install -U -e /auditwheel_src",
-        ]
-        if policy in {"manylinux_2_31", "manylinux_2_35"}:
-            commands.append("apt-get update -yqq")
+        if patcher != "patchelf":
+            env["AUDITWHEEL_PATCHER"] = patcher
+        commands = Anylinux.get_auditwheel_install_commands(patcher)
+        if policy == "manylinux_2_17":
+            commands.append("yum install -y gsl-devel atlas atlas-devel")
+        elif policy in {"manylinux_2_31", "manylinux_2_35"}:
+            commands.extend(("apt-get update -yqq", "apt-get install -y libopenblas-dev execstack"))
+        else:
+            commands.append("dnf install -y openblas-devel")
         with tmp_docker_image(base, commands, env) as img_id:
-            yield policy, img_id
+            yield policy, img_id, patcher
 
     @pytest.mark.parametrize("with_dependency", ["0", "1"])
     def test_image_dependencies(
@@ -1141,7 +1209,7 @@ class TestManylinux(Anylinux):
                 target_tag = ".".join(sorted([policy_, *aliases_]))
 
         # we shall ba able to repair the wheel for all targets
-        anylinux.repair(orig_wheel, plat=target_policy, only_plat=only_plat)
+        anylinux.repair(orig_wheel, plat=target_policy, only_plat=only_plat, use_none_patcher=True)
         if only_plat or target_tag == expect_tag:
             repaired_tag = target_tag
         else:
@@ -1167,14 +1235,14 @@ class TestManylinux(Anylinux):
         # Tests https://github.com/pypa/auditwheel/issues/645
         policy = anylinux.policy
 
-        if policy.startswith(("manylinux_2_12_", "manylinux_2_17_")):
+        if policy.startswith("manylinux_2_17_"):
             pytest.skip(f"libmvec not supported on {policy}")
 
         test_path = "/auditwheel_src/tests/integration/test_mvec"
         orig_wheel = anylinux.build_wheel(test_path, check_filename=False)
 
         # Repair the wheel using the appropriate manylinux container
-        anylinux.repair(orig_wheel, only_plat=False)
+        anylinux.repair(orig_wheel, only_plat=False, use_none_patcher=True)
         platform_tag = f"manylinux_2_24_x86_64.{policy}"
         repaired_wheel = anylinux.check_wheel(
             "test_mvec",
@@ -1185,32 +1253,6 @@ class TestManylinux(Anylinux):
 
         # Test the resulting wheel outside the manylinux container
         python.install_wheel(repaired_wheel)
-
-    def test_zlib_blacklist(self, anylinux: AnyLinuxContainer) -> None:
-        policy = anylinux.policy
-        if policy.startswith(
-            (
-                "manylinux_2_17_",
-                "manylinux_2_28_",
-                "manylinux_2_31_",
-                "manylinux_2_34_",
-                "manylinux_2_35_",
-                "manylinux_2_39_",
-            ),
-        ):
-            pytest.skip(f"{policy} image has no blacklist symbols in libz.so.1")
-
-        test_path = "/auditwheel_src/tests/integration/testzlib"
-        orig_wheel = anylinux.build_wheel(test_path)
-        assert orig_wheel.startswith("testzlib-0.0.1")
-
-        # Repair the wheel using the appropriate manylinux container
-        with pytest.raises(CalledProcessError):
-            anylinux.repair(orig_wheel)
-
-        # Check auditwheel show warns about the black listed symbols
-        output = anylinux.show(orig_wheel, verbose=True)
-        assert "black-listed symbol dependencies" in output.replace("\n", " ")
 
     @pytest.mark.skipif(PLATFORM != "aarch64", reason="glibc blacklist only for aarch64")
     def test_glibc_blacklist(self, anylinux: AnyLinuxContainer, python: PythonContainer) -> None:
@@ -1269,19 +1311,18 @@ class TestMusllinux(Anylinux):
         with tmp_docker_image(MUSLLINUX_PYTHON_IMAGE_ID, commands) as img_id:
             yield img_id
 
-    @pytest.fixture(scope="session", params=MUSLLINUX_IMAGES.keys())
+    @pytest.fixture(
+        scope="session",
+        params=itertools.product(MUSLLINUX_IMAGES.keys(), ALLOWED_PATCHERS),
+        ids=lambda arg: f"{arg[0]}-{arg[1].replace('-', '_')}",
+    )
     def any_manylinux_img(self, request):
-        """Each musllinux image, with auditwheel installed.
-
-        Plus up-to-date pip, setuptools and coverage
-        """
-        policy = request.param
+        """Each musllinux image, with auditwheel installed."""
+        policy, patcher = request.param
         base = MUSLLINUX_IMAGES[policy]
         env = {"PATH": PATH[policy]}
-        commands = [
-            'git config --global --add safe.directory "/auditwheel_src"',
-            "pip install -U pip setuptools 'coverage[toml]>=7.13'",
-            "pip install -U -e /auditwheel_src",
-        ]
+        if patcher != "patchelf":
+            env["AUDITWHEEL_PATCHER"] = patcher
+        commands = Anylinux.get_auditwheel_install_commands(patcher)
         with tmp_docker_image(base, commands, env) as img_id:
-            yield policy, img_id
+            yield policy, img_id, patcher

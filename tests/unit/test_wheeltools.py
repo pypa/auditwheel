@@ -16,8 +16,10 @@ from auditwheel.wheeltools import (
     InWheelCtx,
     WheelToolsError,
     add_platforms,
+    android_api_level,
     get_wheel_architecture,
     get_wheel_libc,
+    get_wheel_platforms,
 )
 
 HERE = Path(__file__).parent.resolve()
@@ -26,7 +28,11 @@ HERE = Path(__file__).parent.resolve()
 @pytest.mark.parametrize(
     ("filename", "expected"),
     [(f"foo-1.0-py3-none-linux_{arch}.whl", arch) for arch in Architecture]
-    + [("foo-1.0-py3-none-linux_x86_64.manylinux1_x86_64.whl", Architecture.x86_64)],
+    + [
+        ("foo-1.0-py3-none-linux_x86_64.manylinux1_x86_64.whl", Architecture.x86_64),
+        ("foo-1.0-py3-none-android_21_x86_64.whl", Architecture.x86_64),
+        ("foo-1.0-py3-none-android_21_arm64_v8a.whl", Architecture.aarch64),
+    ],
 )
 def test_get_wheel_architecture(filename: str, expected: Architecture) -> None:
     arch = get_wheel_architecture(filename)
@@ -63,6 +69,7 @@ def test_get_wheel_architecture_multiple(filename: str) -> None:
         ("foo-1.0-py3-none-manylinux1_x86_64.whl", Libc.GLIBC),
         ("foo-1.0-py3-none-manylinux1_x86_64.manylinux2010_x86_64.whl", Libc.GLIBC),
         ("foo-1.0-py3-none-musllinux_1_1_x86_64.whl", Libc.MUSL),
+        ("foo-1.0-py3-none-android_24_arm64_v8a.whl", Libc.ANDROID),
     ],
 )
 def test_get_wheel_libc(filename: str, expected: Libc) -> None:
@@ -89,10 +96,39 @@ def test_get_wheel_libc_multiple(filename: str) -> None:
         get_wheel_libc(filename)
 
 
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        ("foo-1.0-py3-none-manylinux1_x86_64.whl", ["manylinux1_x86_64"]),
+        ("foo-1.0-py3-none-any.any.whl", ["any"]),
+        ("foo-1.0-py3-none-linux_x86_64.any.whl", ["any", "linux_x86_64"]),
+        ("foo-1.0-py3-none-any.linux_x86_64.whl", ["any", "linux_x86_64"]),
+        ("foo-1.0-py2.py3-none-linux_x86_64.any.whl", ["any", "linux_x86_64"]),
+    ],
+)
+def test_get_wheel_platforms(filename: str, expected: list[str]) -> None:
+    assert get_wheel_platforms(filename) == expected
+
+
+@pytest.mark.parametrize(
+    ("tag", "expected"),
+    [
+        ("android_21_arm64_v8a", 21),
+        ("android_21_x86_64", 21),
+        ("android_9_whatever", 9),
+        ("linux_x86_64", None),
+    ],
+)
+def test_android_api_level(tag, expected):
+    if expected is None:
+        with pytest.raises(ValueError, match=f"invalid tag: {tag}"):
+            android_api_level(tag)
+    else:
+        assert android_api_level(tag) == expected
+
+
 def test_inwheel_tmpdir(tmp_path, monkeypatch):
-    wheel_path = (
-        HERE / "../integration/arch-wheels/glibc/testsimple-0.0.1-cp313-cp313-linux_x86_64.whl"
-    )
+    wheel_path = HERE / "../bundled-wheels/glibc/testsimple-0.0.1-cp313-cp313-linux_x86_64.whl"
     tmp_path = tmp_path.resolve(strict=True)
     tmpdir = tmp_path / "tmpdir"
     tmpdir.mkdir()
@@ -105,9 +141,7 @@ def test_inwheel_tmpdir(tmp_path, monkeypatch):
 
 
 def test_inwheel_no_manager(tmp_path):
-    wheel_path = (
-        HERE / "../integration/arch-wheels/glibc/testsimple-0.0.1-cp313-cp313-linux_x86_64.whl"
-    )
+    wheel_path = HERE / "../bundled-wheels/glibc/testsimple-0.0.1-cp313-cp313-linux_x86_64.whl"
     context = InWheelCtx(wheel_path, tmp_path / wheel_path.name)
     with pytest.raises(
         ValueError,
@@ -160,10 +194,55 @@ def test_add_platforms_no_duplicate_root_is_purelib(tmp_path):
     )
 
 
+@pytest.mark.parametrize(
+    ("wheel_tag_headers", "expect_warning"),
+    [
+        ("Tag: py2.py3-none-linux_x86_64\n", True),
+        ("Tag: definitely-not-a-valid-wheel-tag\n", True),
+        ("", True),
+        ("Tag: py2-none-linux_x86_64\nTag: py3-none-linux_x86_64\n", False),
+    ],
+    ids=["compressed", "invalid", "missing", "valid"],
+)
+def test_add_platforms_normalizes_wheel_tags(
+    tmp_path: Path,
+    wheel_tag_headers: str,
+    expect_warning: bool,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    wheel_name = "testpkg-0.0.1-py2.py3-none-linux_x86_64.whl"
+    wheel_path = tmp_path / wheel_name
+    dist_info = "testpkg-0.0.1.dist-info"
+
+    with zipfile.ZipFile(wheel_path, "w") as zf:
+        zf.writestr(
+            f"{dist_info}/WHEEL",
+            f"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: false\n{wheel_tag_headers}",
+        )
+        zf.writestr(
+            f"{dist_info}/METADATA",
+            "Metadata-Version: 2.1\nName: testpkg\nVersion: 0.0.1\n",
+        )
+        zf.writestr(f"{dist_info}/RECORD", "")
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    with InWheelCtx(wheel_path, out_dir / wheel_name) as ctx:
+        add_platforms(ctx, [], [])
+
+    with zipfile.ZipFile(out_dir / wheel_name) as zf:
+        wheel_info = next(name for name in zf.namelist() if name.endswith("/WHEEL"))
+        info = read_pkg_info(zf.extract(wheel_info, tmp_path / "extracted"))
+
+    assert info.get_all("Tag") == [
+        "py2-none-linux_x86_64",
+        "py3-none-linux_x86_64",
+    ]
+    assert ("WHEEL Tag headers do not match wheel filename" in caplog.text) is expect_warning
+
+
 def test_inwheel_no_distinfo():
-    wheel_path = (
-        HERE / "../integration/arch-wheels/glibc/testsimple-0.0.1-cp313-cp313-linux_x86_64.whl"
-    )
+    wheel_path = HERE / "../bundled-wheels/glibc/testsimple-0.0.1-cp313-cp313-linux_x86_64.whl"
     with InWheelCtx(wheel_path, None) as context:
         dist_info = list(context.path.glob("*.dist-info"))
         assert len(dist_info) == 1

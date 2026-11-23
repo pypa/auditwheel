@@ -10,24 +10,7 @@ from auditwheel.architecture import Architecture
 from auditwheel.libc import Libc, LibcVersion
 from auditwheel.main import main
 
-on_supported_platform = pytest.mark.skipif(
-    sys.platform != "linux",
-    reason="requires Linux system",
-)
 
-
-def test_unsupported_platform(monkeypatch):
-    # GIVEN
-    monkeypatch.setattr(sys, "platform", "unsupported_platform")
-
-    # WHEN
-    retval = main()
-
-    # THEN
-    assert retval == 1
-
-
-@on_supported_platform
 def test_help(monkeypatch, capsys):
     # GIVEN
     monkeypatch.setattr(sys, "argv", ["auditwheel"])
@@ -55,6 +38,23 @@ def test_unexisting_wheel(monkeypatch, capsys, tmp_path, function):
 
     captured = capsys.readouterr()
     assert "No such file" in captured.err
+
+
+@pytest.mark.parametrize("function", ["show", "repair"])
+def test_invalid_wheel_filename(monkeypatch, capsys, tmp_path, function):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(Architecture, "detect", lambda: Architecture.x86_64)
+    wheel = tmp_path / "pyapriltags_eth-dev-cp312-cp312-linux_x86_64.whl"
+    wheel.write_text("")
+    monkeypatch.setattr(sys, "argv", ["auditwheel", function, str(wheel)])
+
+    with pytest.raises(SystemExit) as exc_info:
+        main()
+
+    assert exc_info.value.code == 2
+    captured = capsys.readouterr()
+    assert "Invalid wheel filename" in captured.err
+    assert wheel.stem in captured.err
 
 
 @pytest.mark.parametrize(
@@ -108,7 +108,6 @@ def test_repair_wheel_mismatch(
     assert message in captured.err
 
 
-@on_supported_platform
 def test_main_module() -> None:
     version = metadata.version("auditwheel")
     result = subprocess.run(

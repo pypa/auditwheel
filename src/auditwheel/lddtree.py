@@ -24,8 +24,10 @@ from fnmatch import fnmatch
 from pathlib import Path
 
 from elftools.elf.constants import E_FLAGS
+from elftools.elf.dynamic import DynamicSegment
 from elftools.elf.elffile import ELFFile
 from elftools.elf.sections import NoteSection
+from elftools.elf.segments import InterpSegment
 
 from auditwheel.architecture import Architecture
 from auditwheel.error import InvalidLibcError
@@ -36,6 +38,9 @@ __all__ = ["LIBPYTHON_RE", "DynamicExecutable", "DynamicLibrary", "ldd"]
 
 # Regex to match libpython shared library names
 LIBPYTHON_RE = re.compile(r"^libpython\d+\.\d+m?.so(\.\d)*$")
+
+# Regex to match ORIGIN references in rpaths.
+ORIGIN_RE = re.compile(r"\$(ORIGIN|\{ORIGIN\})")
 
 
 @dataclass(frozen=True)
@@ -213,12 +218,12 @@ def dedupe(items: list[str]) -> list[str]:
     return [seen.setdefault(x, x) for x in items if x not in seen]
 
 
-def parse_ld_paths(str_ldpaths: str, path: str, root: str = "") -> list[str]:
+def parse_ld_paths(str_ldpaths: str, path: str = "", root: str = "") -> list[str]:
     """Parse the colon-delimited list of paths and apply ldso rules to each
 
     Note the special handling as dictated by the ldso:
     - Empty paths are equivalent to $PWD
-    - $ORIGIN is expanded to the path of the given file
+    - $ORIGIN is expanded to the directory containing the given file
     - (TODO) $LIB and friends
 
     Parameters
@@ -235,13 +240,19 @@ def parse_ld_paths(str_ldpaths: str, path: str, root: str = "") -> list[str]:
         list of processed paths
 
     """
+    if not str_ldpaths:
+        return []
+
     ldpaths: list[str] = []
     for ldpath in str_ldpaths.split(":"):
         if ldpath == "":
             # The ldso treats "" paths as $PWD.
             ldpath_ = os.getcwd()
-        elif "$ORIGIN" in ldpath:
-            ldpath_ = ldpath.replace("$ORIGIN", os.path.dirname(os.path.abspath(path)))
+        elif re.search(ORIGIN_RE, ldpath):
+            if not path:
+                msg = "can't expand $ORIGIN without a path"
+                raise ValueError(msg)
+            ldpath_ = re.sub(ORIGIN_RE, os.path.dirname(os.path.abspath(path)), ldpath)
         else:
             ldpath_ = root + ldpath
         ldpaths.append(normpath(ldpath_))
@@ -309,7 +320,7 @@ def load_ld_paths(
 ) -> dict[str, list[str]]:
     """Load linker paths from common locations
 
-    This parses the ld.so.conf and LD_LIBRARY_PATH env var.
+    This parses the ld.so.conf and AUDITWHEEL_LD_LIBRARY_PATH / LD_LIBRARY_PATH env vars.
 
     Parameters
     ----------
@@ -325,15 +336,22 @@ def load_ld_paths(
     """
     ldpaths: dict[str, list[str]] = {"conf": [], "env": [], "interp": []}
 
-    # Load up $LD_LIBRARY_PATH.
-    env_ldpath = os.environ.get("LD_LIBRARY_PATH")
-    if env_ldpath is not None:
-        if root != "/":
-            log.warning("ignoring LD_LIBRARY_PATH due to ROOT usage")
-        else:
-            # TODO: If this contains $ORIGIN, we probably have to parse this
-            # on a per-ELF basis so it can get turned into the right thing.
-            ldpaths["env"] = parse_ld_paths(env_ldpath, path="")
+    ld_library_path = os.environ.get("LD_LIBRARY_PATH")
+    if root != "/" and ld_library_path is not None:
+        log.warning("ignoring LD_LIBRARY_PATH due to ROOT usage")
+        ld_library_path = None
+
+    # Load up $AUDITWHEEL_LD_LIBRARY_PATH and $LD_LIBRARY_PATH
+    env_ldpath = ":".join(
+        filter(None, (os.environ.get("AUDITWHEEL_LD_LIBRARY_PATH"), ld_library_path)),
+    )
+
+    if env_ldpath:
+        # TODO: If this contains $ORIGIN, we probably have to parse this
+        # on a per-ELF basis so it can get turned into the right thing.
+        # don't pass root: in case root != "/", only AUDITWHEEL_LD_LIBRARY_PATH is checked
+        # it shall already contain fully resolved paths
+        ldpaths["env"] = parse_ld_paths(env_ldpath, path="")
 
     if libc == Libc.MUSL:
         # from https://git.musl-libc.org/cgit/musl/tree/ldso
@@ -361,6 +379,19 @@ def load_ld_paths(
         ldpaths["conf"].extend(["/lib", "/lib64/", "/usr/lib", "/usr/lib64"])
     log.debug("linker ldpaths: %s", ldpaths)
     return ldpaths
+
+
+def ld_paths_from_arg(args_ldpaths: str | None) -> dict[str, list[str]] | None:
+    """Load linker paths from the --ldpaths option and the environment."""
+    if args_ldpaths is None:
+        # The option was not provided, so fall back on load_ld_paths.
+        return None
+
+    return {
+        "conf": parse_ld_paths(args_ldpaths),
+        "env": parse_ld_paths(os.environ.get("AUDITWHEEL_LD_LIBRARY_PATH", "")),
+        "interp": [],
+    }
 
 
 def find_lib(
@@ -472,7 +503,7 @@ def ldd(
         # If this is the first ELF, extract the interpreter.
         if _first:
             for segment in elf.iter_segments():
-                if segment.header.p_type != "PT_INTERP":
+                if not isinstance(segment, InterpSegment):
                     continue
                 interp = segment.get_interp_name()
                 log.debug("  interp           = %s", interp)
@@ -500,15 +531,15 @@ def ldd(
 
         # Parse the ELF's dynamic tags.
         for segment in elf.iter_segments():
-            if segment.header.p_type != "PT_DYNAMIC":
+            if not isinstance(segment, DynamicSegment):
                 continue
             for t in segment.iter_tags():
                 if t.entry.d_tag == "DT_RPATH":
-                    rpaths = parse_ld_paths(t.rpath, path=str(path), root=root)
+                    rpaths = parse_ld_paths(t.rpath, path=str(path), root=root)  # type: ignore[attr-defined]
                 elif t.entry.d_tag == "DT_RUNPATH":
-                    runpaths = parse_ld_paths(t.runpath, path=str(path), root=root)
+                    runpaths = parse_ld_paths(t.runpath, path=str(path), root=root)  # type: ignore[attr-defined]
                 elif t.entry.d_tag == "DT_NEEDED":
-                    needed.append(t.needed)
+                    needed.append(t.needed)  # type: ignore[attr-defined]
             if runpaths:
                 # If both RPATH and RUNPATH are set, only the latter is used.
                 rpaths = []

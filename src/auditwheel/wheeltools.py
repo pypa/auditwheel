@@ -12,8 +12,7 @@ import os
 import re
 import zlib
 from base64 import urlsafe_b64encode
-from datetime import datetime, timezone
-from itertools import product
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -142,7 +141,7 @@ class InWheel(InTemporaryDirectory):
             date_time = None
             timestamp = os.environ.get("SOURCE_DATE_EPOCH")
             if timestamp:
-                date_time = datetime.fromtimestamp(int(timestamp), tz=timezone.utc)
+                date_time = datetime.fromtimestamp(int(timestamp), tz=UTC)
             dir2zip(self.name, self.out_wheel, self.zip_compression_level, date_time)
         return super().__exit__(exc, value, tb)
 
@@ -232,8 +231,7 @@ def add_platforms(
         out_dir = Path.cwd()
         wheel_fname = wheel_ctx.in_wheel.name
 
-    _, _, _, in_tags = parse_wheel_filename(wheel_fname)
-    original_fname_tags = sorted({tag.platform for tag in in_tags})
+    original_fname_tags = get_wheel_platforms(wheel_fname)
     logger.info("Previous filename tags: %s", ", ".join(original_fname_tags))
     fname_tags = [tag for tag in original_fname_tags if tag not in to_remove]
     fname_tags = unique_by_index(fname_tags + platforms)
@@ -259,18 +257,27 @@ def add_platforms(
 
     in_info_tags = [tag for name, tag in info.items() if name == "Tag"]
     logger.info("Previous WHEEL info tags: %s", ", ".join(in_info_tags))
-    # Python version, C-API version combinations
-    pyc_apis = ["-".join(tag.split("-")[:2]) for tag in in_info_tags]
-    # unique Python version, C-API version combinations
-    pyc_apis = unique_by_index(pyc_apis)
-    # Add new platform tags for each Python version, C-API combination
-    wanted_tags = ["-".join(tup) for tup in product(pyc_apis, platforms)]
-    new_tags = [tag for tag in wanted_tags if tag not in in_info_tags]
-    unwanted_tags = ["-".join(tup) for tup in product(pyc_apis, to_remove)]
-    updated_tags = [tag for tag in in_info_tags if tag not in unwanted_tags]
-    updated_tags += new_tags
+
+    # Warn about pre-existing metadata inconsistencies, not intentional
+    # platform changes introduced by add_platforms().
+    _, _, _, input_filename_tags = parse_wheel_filename(wheel_ctx.in_wheel.name)
+    expected_input_tags = sorted(str(tag) for tag in input_filename_tags)
+    if sorted(in_info_tags) != expected_input_tags:
+        logger.warning(
+            "WHEEL Tag headers do not match wheel filename %s; normalizing metadata",
+            wheel_ctx.in_wheel.name,
+        )
+
+    # The wheel filename is the source of truth for compatibility tags. WHEEL
+    # requires one Tag header per expanded compatibility tag, so rebuilding
+    # the set from the output filename also repairs missing, malformed, or
+    # compressed Tag headers in the input metadata.
+    _, _, _, filename_tags = parse_wheel_filename(out_wheel_fname)
+    updated_tags = sorted(str(tag) for tag in filename_tags)
+
     if updated_tags != in_info_tags:
-        del info["Tag"]
+        if "Tag" in info:
+            del info["Tag"]
         for tag in updated_tags:
             info.add_header("Tag", tag)
 
@@ -291,21 +298,20 @@ def get_wheel_architecture(filename: str) -> Architecture:
     result: set[Architecture] = set()
     missed = False
     pure = True
-    _, _, _, in_tags = parse_wheel_filename(filename)
-    for tag in in_tags:
+    for platform in get_wheel_platforms(filename):
         found = False
-        pure_ = tag.platform == "any"
+        pure_ = platform == "any"
         pure = pure and pure_
         missed = missed or pure_
         if not pure_:
             for arch in Architecture:
-                if tag.platform.endswith(f"_{arch.value}"):
+                if platform.endswith(f"_{arch.value}"):
                     result.add(arch.baseline)
                     found = True
             if not found:
                 logger.warning(
                     "couldn't guess architecture for platform tag '%s'",
-                    tag.platform,
+                    platform,
                 )
                 missed = True
     if len(result) == 0:
@@ -324,12 +330,10 @@ def get_wheel_architecture(filename: str) -> Architecture:
 
 def get_wheel_libc(filename: str) -> Libc:
     result: set[Libc] = set()
-    _, _, _, in_tags = parse_wheel_filename(filename)
-    for tag in in_tags:
-        if "musllinux_" in tag.platform:
-            result.add(Libc.MUSL)
-        if "manylinux" in tag.platform:
-            result.add(Libc.GLIBC)
+    for platform in get_wheel_platforms(filename):
+        for libc in Libc:
+            if platform.startswith(libc.tag_prefix):
+                result.add(libc)
     if len(result) == 0:
         msg = "unknown libc used"
         raise WheelToolsError(msg)
@@ -337,3 +341,16 @@ def get_wheel_libc(filename: str) -> Libc:
         msg = f"wheels with multiple libc are not supported, got {result}"
         raise WheelToolsError(msg)
     return result.pop()
+
+
+def get_wheel_platforms(filename: str) -> list[str]:
+    _, _, _, in_tags = parse_wheel_filename(filename)
+    return sorted({tag.platform for tag in in_tags})
+
+
+def android_api_level(tag: str) -> int:
+    match = re.match(r"android_(\d+)", tag)
+    if match is None:
+        msg = f"invalid tag: {tag}"
+        raise ValueError(msg)
+    return int(match[1])
