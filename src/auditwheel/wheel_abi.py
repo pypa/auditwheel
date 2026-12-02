@@ -58,6 +58,28 @@ class WheelElfData:
     uses_pyfpe_jbuf: bool
 
 
+def _copy_resolved_dependencies(
+    soname: str,
+    ref_libraries: Mapping[str, DynamicLibrary],
+    soname_all: set[str],
+    libraries_new: dict[str, DynamicLibrary],
+    ref_name: str,
+) -> None:
+    libraries_new[soname] = ref_libraries[soname]
+    # we need to add newly found dependencies as well
+    needed_new = set(libraries_new[soname].needed) - soname_all
+    while needed_new:
+        needed_new_copy = needed_new.copy()
+        soname_all |= needed_new_copy
+        for soname_needed in needed_new_copy:
+            if soname_needed in ref_libraries:
+                libraries_new[soname_needed] = ref_libraries[soname_needed]
+                needed_new.update(libraries_new[soname_needed].needed)
+            else:
+                log.warning("%s not found in %s ELF tree", soname_needed, ref_name)
+        needed_new -= soname_all
+
+
 def _fixup_elf_trees(
     py_elf_trees: dict[Path, DynamicExecutable],
     nonpy_elftree: dict[Path, DynamicExecutable],
@@ -83,6 +105,12 @@ def _fixup_elf_trees(
                     return candidate
         return None
 
+    def _find_library_provider(soname: str) -> DynamicExecutable | None:
+        for candidate in resolved_executables:
+            if soname in candidate.libraries:
+                return candidate
+        return None
+
     for elf_path, elf_executable in nonpy_elftree.items():
         need_resolution = any(
             elf_library.realpath is None for elf_library in elf_executable.libraries.values()
@@ -90,31 +118,29 @@ def _fixup_elf_trees(
         if not need_resolution:
             continue
         reference = _get_reference(elf_executable.realpath)
-        if reference is None:
-            continue
-        ref_name = reference.realpath.name
         libraries_new: dict[str, DynamicLibrary] = {}
         soname_all = set(elf_executable.libraries.keys())
+        changed = False
         for soname, elf_library in elf_executable.libraries.items():
-            if elf_library.realpath is None and soname in reference.libraries:
-                libraries_new[soname] = reference.libraries[soname]
-                # we need to add newly found dependencies as well
-                needed_new = set(libraries_new[soname].needed) - soname_all
-                while needed_new:
-                    needed_new_copy = needed_new.copy()
-                    soname_all |= needed_new_copy
-                    for soname_needed in needed_new_copy:
-                        if soname_needed in reference.libraries:
-                            libraries_new[soname_needed] = reference.libraries[soname_needed]
-                            needed_new.update(libraries_new[soname_needed].needed)
-                        else:
-                            log.warning("%s not found in %s ELF tree", soname_needed, ref_name)
-                    needed_new -= soname_all
-            else:
-                if elf_library.realpath is None:
-                    log.warning("%s not found in %s ELF tree", soname, ref_name)
+            if elf_library.realpath is not None:
                 libraries_new[soname] = elf_library
-        nonpy_elftree[elf_path] = dataclasses.replace(elf_executable, libraries=libraries_new)
+                continue
+            provider = reference if reference is not None else _find_library_provider(soname)
+            if provider is not None and soname in provider.libraries:
+                _copy_resolved_dependencies(
+                    soname,
+                    provider.libraries,
+                    soname_all,
+                    libraries_new,
+                    provider.realpath.name,
+                )
+                changed = True
+                continue
+            if reference is not None:
+                log.warning("%s not found in %s ELF tree", soname, reference.realpath.name)
+            libraries_new[soname] = elf_library
+        if changed:
+            nonpy_elftree[elf_path] = dataclasses.replace(elf_executable, libraries=libraries_new)
 
 
 @functools.lru_cache
