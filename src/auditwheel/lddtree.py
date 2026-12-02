@@ -218,7 +218,12 @@ def dedupe(items: list[str]) -> list[str]:
     return [seen.setdefault(x, x) for x in items if x not in seen]
 
 
-def parse_ld_paths(str_ldpaths: str, path: str = "", root: str = "") -> list[str]:
+def parse_ld_paths(
+    str_ldpaths: str,
+    path: str = "",
+    root: str = "",
+    cwd: str | None = None,
+) -> list[str]:
     """Parse the colon-delimited list of paths and apply ldso rules to each
 
     Note the special handling as dictated by the ldso:
@@ -234,6 +239,8 @@ def parse_ld_paths(str_ldpaths: str, path: str = "", root: str = "") -> list[str
         The path to prepend to all paths found
     path
         The object actively being parsed (used for $ORIGIN)
+    cwd
+        Working directory to resolve empty or relative paths when ``root`` is empty
 
     Returns
     -------
@@ -243,18 +250,21 @@ def parse_ld_paths(str_ldpaths: str, path: str = "", root: str = "") -> list[str
     if not str_ldpaths:
         return []
 
+    base_cwd = os.getcwd() if cwd is None else cwd
     ldpaths: list[str] = []
     for ldpath in str_ldpaths.split(":"):
         if ldpath == "":
             # The ldso treats "" paths as $PWD.
-            ldpath_ = os.getcwd()
+            ldpath_ = base_cwd
         elif re.search(ORIGIN_RE, ldpath):
             if not path:
                 msg = "can't expand $ORIGIN without a path"
                 raise ValueError(msg)
             ldpath_ = re.sub(ORIGIN_RE, os.path.dirname(os.path.abspath(path)), ldpath)
-        else:
+        elif root:
             ldpath_ = root + ldpath
+        else:
+            ldpath_ = os.path.join(base_cwd, ldpath)
         ldpaths.append(normpath(ldpath_))
     return [p for p in dedupe(ldpaths) if os.path.isdir(p)]
 
@@ -317,6 +327,7 @@ def load_ld_paths(
     libc: Libc | None,
     root: str = "/",
     prefix: str = "",
+    cwd: str | None = None,
 ) -> dict[str, list[str]]:
     """Load linker paths from common locations
 
@@ -328,6 +339,8 @@ def load_ld_paths(
         The root tree to prepend to paths
     prefix
         The path under ``root`` to search
+    cwd
+        Working directory to resolve relative paths in environment variables
 
     Returns
     -------
@@ -351,7 +364,7 @@ def load_ld_paths(
         # on a per-ELF basis so it can get turned into the right thing.
         # don't pass root: in case root != "/", only AUDITWHEEL_LD_LIBRARY_PATH is checked
         # it shall already contain fully resolved paths
-        ldpaths["env"] = parse_ld_paths(env_ldpath, path="")
+        ldpaths["env"] = parse_ld_paths(env_ldpath, path="", cwd=cwd)
 
     if libc == Libc.MUSL:
         # from https://git.musl-libc.org/cgit/musl/tree/ldso
@@ -381,15 +394,18 @@ def load_ld_paths(
     return ldpaths
 
 
-def ld_paths_from_arg(args_ldpaths: str | None) -> dict[str, list[str]] | None:
+def ld_paths_from_arg(
+    args_ldpaths: str | None,
+    cwd: str | None = None,
+) -> dict[str, list[str]] | None:
     """Load linker paths from the --ldpaths option and the environment."""
     if args_ldpaths is None:
         # The option was not provided, so fall back on load_ld_paths.
         return None
 
     return {
-        "conf": parse_ld_paths(args_ldpaths),
-        "env": parse_ld_paths(os.environ.get("AUDITWHEEL_LD_LIBRARY_PATH", "")),
+        "conf": parse_ld_paths(args_ldpaths, cwd=cwd),
+        "env": parse_ld_paths(os.environ.get("AUDITWHEEL_LD_LIBRARY_PATH", ""), cwd=cwd),
         "interp": [],
     }
 
@@ -440,6 +456,7 @@ def ldd(
     display: str | None = None,
     exclude: frozenset[str] = frozenset(),
     _all_libs: dict[str, DynamicLibrary] | None = None,
+    cwd: str | None = None,
 ) -> DynamicExecutable:
     """Parse the ELF dependency tree of the specified file
 
@@ -518,7 +535,7 @@ def ldd(
                 # if we have an interpreter and it's not MUSL, assume GLIBC
                 libc = Libc.MUSL if soname.startswith("ld-musl-") else Libc.GLIBC
                 if ldpaths is None:
-                    ldpaths = load_ld_paths(libc).copy()
+                    ldpaths = load_ld_paths(libc, cwd=cwd).copy()
                 # TODO: Should read it and scan for /lib paths.
                 ldpaths["interp"] = [
                     normpath(root + os.path.dirname(interp)),
@@ -577,7 +594,7 @@ def ldd(
                     libc = Libc.GLIBC
 
         if ldpaths is None:
-            ldpaths = load_ld_paths(libc).copy()
+            ldpaths = load_ld_paths(libc, cwd=cwd).copy()
         # Propagate the rpaths used by the main ELF since those will be
         # used at runtime to locate things.
         ldpaths["rpath"] = rpaths

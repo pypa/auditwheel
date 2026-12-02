@@ -137,6 +137,9 @@ def get_wheel_elfdata(
     if libc == Libc.ANDROID and args_ldpaths is None:
         args_ldpaths = ""
 
+    orig_cwd = str(Path.cwd())
+    base_ldpaths = ld_paths_from_arg(args_ldpaths, cwd=orig_cwd)
+
     with InGenericPkgCtx(wheel_fn) as ctx:
         shared_libraries_in_purelib = []
         shared_libraries_with_invalid_machine = []
@@ -156,7 +159,12 @@ def get_wheel_elfdata(
             # to fail and there's no need to do further checks
             if not shared_libraries_in_purelib:
                 log.debug("processing: %s", fn)
-                elftree = ldd(fn, exclude=exclude, ldpaths=ld_paths_from_arg(args_ldpaths))
+                elftree = ldd(
+                    fn,
+                    exclude=exclude,
+                    ldpaths=None if base_ldpaths is None else base_ldpaths.copy(),
+                    cwd=orig_cwd,
+                )
 
                 try:
                     elf_arch = elftree.platform.baseline_architecture
