@@ -590,7 +590,10 @@ class Anylinux:
         # at once in the same Python program:
         python.run("import numpy; import foo")
 
-    @pytest.mark.skipif(PLATFORM == "riscv64", reason="'patchelf==0.14.5.0' not available")
+    @pytest.mark.skipif(
+        PLATFORM in {"armv7l", "riscv64"},
+        reason="'patchelf==0.14.5.0' not available",
+    )
     def test_numpy_patchelf_min(self, anylinux: AnyLinuxContainer, python: PythonContainer) -> None:
         # Integration test: repair numpy built from scratch with patchelf==0.14.5.0
         policy = anylinux.policy
