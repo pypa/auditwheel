@@ -56,6 +56,11 @@ def _dist_info_dir(bdist_dir: Path) -> Path:
     return info_dirs[0]
 
 
+def _wheel_tags_match(filename: str, headers: list[str]) -> bool:
+    _, _, _, filename_tags = parse_wheel_filename(filename)
+    return sorted(headers) == sorted(str(tag) for tag in filename_tags)
+
+
 def rewrite_record(bdist_dir: Path) -> None:
     """Rewrite RECORD file with hashes for all files in `wheel_sdir`
 
@@ -191,6 +196,22 @@ class InWheelCtx(InWheel):
             filename = row[0]
             yield Path(filename)
 
+    def warn_on_wheel_tag_mismatch(self) -> None:
+        if self.path is None:
+            msg = "This function should be called from context manager"
+            raise ValueError(msg)
+
+        filename = self.in_wheel.name
+        info_path = _dist_info_dir(self.path) / "WHEEL"
+        try:
+            info = read_pkg_info(info_path)
+        except OSError as error:
+            logger.warning("Could not read WHEEL metadata from %r: %s", filename, error.strerror)
+            return
+        headers = [str(tag) for tag in info.get_all("Tag", [])]
+        if not _wheel_tags_match(filename, headers):
+            logger.warning("WHEEL Tag headers do not match wheel filename %r", filename)
+
 
 def add_platforms(
     wheel_ctx: InWheelCtx,
@@ -255,14 +276,12 @@ def add_platforms(
     out_wheel_fname = "{prefix}-{plat}{ext}".format(**fparts)
     out_wheel = out_dir / out_wheel_fname
 
-    in_info_tags = [tag for name, tag in info.items() if name == "Tag"]
+    in_info_tags = [str(tag) for tag in info.get_all("Tag", [])]
     logger.info("Previous WHEEL info tags: %s", ", ".join(in_info_tags))
 
     # Warn about pre-existing metadata inconsistencies, not intentional
     # platform changes introduced by add_platforms().
-    _, _, _, input_filename_tags = parse_wheel_filename(wheel_ctx.in_wheel.name)
-    expected_input_tags = sorted(str(tag) for tag in input_filename_tags)
-    if sorted(in_info_tags) != expected_input_tags:
+    if not _wheel_tags_match(wheel_ctx.in_wheel.name, in_info_tags):
         logger.warning(
             "WHEEL Tag headers do not match wheel filename %s; normalizing metadata",
             wheel_ctx.in_wheel.name,
