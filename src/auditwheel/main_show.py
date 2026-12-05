@@ -121,6 +121,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             disable_isa_ext_check=args.DISABLE_ISA_EXT_CHECK,
             allow_graft=False,
             args_ldpaths=args.LDPATHS,
+            check_wheel_tags=True,
         )
     except NonPlatformWheelError as e:
         logger.info("%s", e.message)

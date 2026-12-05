@@ -199,10 +199,11 @@ def test_add_platforms_no_duplicate_root_is_purelib(tmp_path):
     [
         ("Tag: py2.py3-none-linux_x86_64\n", True),
         ("Tag: definitely-not-a-valid-wheel-tag\n", True),
+        ("Tag: py2-none-linux_x86_64\nTag: café\n", True),
         ("", True),
         ("Tag: py2-none-linux_x86_64\nTag: py3-none-linux_x86_64\n", False),
     ],
-    ids=["compressed", "invalid", "missing", "valid"],
+    ids=["compressed", "invalid", "non-ascii", "missing", "valid"],
 )
 def test_add_platforms_normalizes_wheel_tags(
     tmp_path: Path,
