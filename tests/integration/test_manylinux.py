@@ -79,7 +79,7 @@ PYTHON_ABI = f"cp{PYTHON_ABI_MAJ_MIN}-cp{PYTHON_ABI_MAJ_MIN}"
 PYTHON_IMAGE_TAG = ".".join(PYTHON_MAJ_MIN) + ("-rc" if PYTHON_ABI_MAJ_MIN == "316" else "")
 MANYLINUX_PYTHON_IMAGE_ID = f"python:{PYTHON_IMAGE_TAG}-slim-trixie"
 MUSLLINUX_IMAGES = {
-    "musllinux_1_2": f"quay.io/pypa/musllinux_1_2_{PLATFORM}:latest",
+    "musllinux_1_2": f"quay.io/pypa/musllinux_1_2_{PLATFORM}:2026.01.03-1",
 }
 MUSLLINUX_PYTHON_IMAGE_ID = f"python:{PYTHON_IMAGE_TAG}-alpine"
 DEVTOOLSET = {
@@ -505,6 +505,9 @@ class Anylinux:
                     "chmod +x /usr/local/bin/lief-patchelf",
                 ),
             )
+        else:
+            commands.append("pipx uninstall patchelf")
+            commands.append("pipx install -f patchelf==0.19.3.0")
         return commands
 
     @pytest.fixture
@@ -1342,6 +1345,8 @@ class TestMusllinux(Anylinux):
     )
     def any_manylinux_img(self, request):
         """Each musllinux image, with auditwheel installed."""
+        if PYTHON_ABI_MAJ_MIN == "315":
+            pytest.skip("python 3.15 not supported")
         policy, patcher = request.param
         base = MUSLLINUX_IMAGES[policy]
         env = {"PATH": PATH[policy]}
