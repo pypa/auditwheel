@@ -79,16 +79,16 @@ PYTHON_ABI = f"cp{PYTHON_ABI_MAJ_MIN}-cp{PYTHON_ABI_MAJ_MIN}"
 PYTHON_IMAGE_TAG = ".".join(PYTHON_MAJ_MIN) + ("-rc" if PYTHON_ABI_MAJ_MIN == "316" else "")
 MANYLINUX_PYTHON_IMAGE_ID = f"python:{PYTHON_IMAGE_TAG}-slim-trixie"
 MUSLLINUX_IMAGES = {
-    "musllinux_1_2": f"quay.io/pypa/musllinux_1_2_{PLATFORM}:latest",
+    "musllinux_1_2": f"quay.io/pypa/musllinux_1_2_{PLATFORM}:2026.01.03-1",
 }
 MUSLLINUX_PYTHON_IMAGE_ID = f"python:{PYTHON_IMAGE_TAG}-alpine"
 DEVTOOLSET = {
     "manylinux_2_17": "devtoolset-10",
-    "manylinux_2_28": "gcc-toolset-14",
+    "manylinux_2_28": "gcc-toolset-16",
     "manylinux_2_31": "devtoolset-not-present",
-    "manylinux_2_34": "gcc-toolset-14",
+    "manylinux_2_34": "gcc-toolset-16",
     "manylinux_2_35": "devtoolset-not-present",
-    "manylinux_2_39": "devtoolset-not-present",
+    "manylinux_2_39": "gcc-toolset-16",
     "musllinux_1_2": "devtoolset-not-present",
 }
 PATH_DIRS = [
@@ -505,6 +505,9 @@ class Anylinux:
                     "chmod +x /usr/local/bin/lief-patchelf",
                 ),
             )
+        else:
+            commands.append("pipx uninstall patchelf")
+            commands.append("pipx install -f patchelf==0.19.3.0")
         return commands
 
     @pytest.fixture
@@ -599,6 +602,8 @@ class Anylinux:
         policy = anylinux.policy
         if anylinux.patcher != "patchelf":
             pytest.skip(reason="only when using patchelf")
+        if not policy.startswith(("manylinux_2_17_", "manylinux_2_31_", "manylinux_2_35_")):
+            pytest.skip(reason="binutils too recent for this patchelf version")
 
         # First build numpy from source as a naive linux wheel that is tied
         # to system libraries (blas, libgfortran...)
@@ -1124,6 +1129,10 @@ class TestManylinux(Anylinux):
             commands.extend(("apt-get update -yqq", "apt-get install -y libopenblas-dev execstack"))
         else:
             commands.append("dnf install -y openblas-devel")
+            commands.append(
+                "dnf install -y gcc-toolset-16-binutils gcc-toolset-16-gcc gcc-toolset-16-gcc-c++ "
+                "gcc-toolset-16-gcc-gfortran gcc-toolset-16-libatomic-devel",
+            )
         with tmp_docker_image(base, commands, env) as img_id:
             yield policy, img_id, patcher
 
@@ -1336,6 +1345,8 @@ class TestMusllinux(Anylinux):
     )
     def any_manylinux_img(self, request):
         """Each musllinux image, with auditwheel installed."""
+        if PYTHON_ABI_MAJ_MIN == "315":
+            pytest.skip("python 3.15 not supported")
         policy, patcher = request.param
         base = MUSLLINUX_IMAGES[policy]
         env = {"PATH": PATH[policy]}
