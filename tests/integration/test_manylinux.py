@@ -1126,6 +1126,10 @@ class TestManylinux(Anylinux):
             commands.extend(("apt-get update -yqq", "apt-get install -y libopenblas-dev execstack"))
         else:
             commands.append("dnf install -y openblas-devel")
+            commands.append(
+                "dnf install -y gcc-toolset-16-binutils gcc-toolset-16-gcc gcc-toolset-16-gcc-c++ "
+                "gcc-toolset-16-gcc-gfortran gcc-toolset-16-libatomic-devel",
+            )
         with tmp_docker_image(base, commands, env) as img_id:
             yield policy, img_id, patcher
 
