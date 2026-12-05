@@ -64,6 +64,7 @@ jobs:
             python: '3.12'
           - platform: [ 'armv7l', 'ubuntu-24.04-arm' ]
             python: '3.12'
+            qemu: true
           - platform: [ 'ppc64le', 'ubuntu-24.04' ]
             python: '3.12'
             qemu: true
