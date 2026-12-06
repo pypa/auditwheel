@@ -552,6 +552,12 @@ def test_symbol_blacklist(
     captured = capsys.readouterr()
     assert " because it depends on black-listed symbols" in captured.err.replace("\n", " ")
 
+    monkeypatch.setattr(sys, "argv", ["auditwheel", "show", str(wheel)])
+    assert main() == 0
+    output = " ".join(capsys.readouterr().out.split())
+    assert 'This constrains the platform tag to "manylinux_2_12_x86_64".' in output
+    assert "auditwheel -v show" in output
+
     monkeypatch.setattr(sys, "argv", ["auditwheel", "-v", "show", str(wheel)])
     assert main() == 0
     captured = capsys.readouterr()
