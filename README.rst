@@ -28,6 +28,11 @@ consistent with the `PEP 600 manylinux_x_y
 checks the extension modules for the use of versioned symbols that exceed
 the ``manylinux`` ABI.
 
+If the summary ends at a compatibility constraint, run
+``auditwheel -v show WHEEL_FILE`` to see the dependency and policy details.
+To inspect the dependency tree of a single ELF file, use
+``auditwheel lddtree FILE``.
+
 ``auditwheel repair``: copies these external shared libraries into the wheel itself,
 and automatically modifies the appropriate ``RPATH`` entries such that these libraries
 will be picked up at runtime. This accomplishes a similar result as if the libraries had
