@@ -336,3 +336,31 @@ def test_android_no_filename():
 def test_android_error(filename, message):
     with pytest.raises(ValueError, match=re.escape(message)):
         WheelPolicies(libc=Libc.ANDROID, arch=Architecture.x86_64, wheel_fn=Path(filename))
+
+
+def test_policy_does_not_conflate_zlib_ng_with_zlib():
+    # https://github.com/pypa/auditwheel/issues/613
+    policies = WheelPolicies(libc=Libc.GLIBC, arch=Architecture.x86_64)
+
+    policy = policies.versioned_symbols_policy(
+        {"libz-ng.so.2": {"ZLIB_NG_2.0.0", "ZLIB_NG_2.1.0"}},
+    )
+    assert policy == policies.highest
+
+    # the ZLIB_* check still applies next to ZLIB_NG_* tags
+    policy = policies.versioned_symbols_policy(
+        {"libz.so.1": {"ZLIB_1.2.0"}, "libz-ng.so.2": {"ZLIB_NG_2.0.0"}},
+    )
+    assert policy == policies.versioned_symbols_policy({"libz.so.1": {"ZLIB_1.2.0"}})
+    assert policy > policies.linux
+    policy = policies.versioned_symbols_policy(
+        {"libz.so.1": {"ZLIB_9.9.9"}, "libz-ng.so.2": {"ZLIB_NG_2.0.0"}},
+    )
+    assert policy == policies.linux
+
+
+@pytest.mark.parametrize("symbol", ["CXXABI_IEEE128_1.3.13", "GLIBCXX_IEEE128_3.4.29"])
+def test_policy_keeps_multi_underscore_tags_in_their_namespace(symbol):
+    policies = WheelPolicies(libc=Libc.GLIBC, arch=Architecture.ppc64le)
+    policy = policies.versioned_symbols_policy({"libstdc++.so.6": {symbol}})
+    assert policy.name == "manylinux_2_34_ppc64le"
