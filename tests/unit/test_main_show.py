@@ -7,6 +7,7 @@ from importlib.resources import files
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from zipfile import ZipFile
 
 import pytest
 from jsonschema import validate
@@ -399,6 +400,51 @@ def test_json_on_pure_wheel_allowed(tmp_path, capsys, monkeypatch):
     assert output["version"] == 2
     assert output["wheel"] == wheel.name
     assert output["pure"] is True
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected_warning"),
+    [
+        ("Tag: py3-none-any\nTag: py2-none-any\n", None),
+        ("Tag: py2.py3-none-any\n", "WHEEL Tag headers do not match wheel filename"),
+        ("Tag: py2-none-any\n", "WHEEL Tag headers do not match wheel filename"),
+        (
+            "Tag: py2-none-any\nTag: py3-none-any\nTag: py3-none-any\n",
+            "WHEEL Tag headers do not match wheel filename",
+        ),
+        ("Tag: invalid\n", "WHEEL Tag headers do not match wheel filename"),
+        ("Tag: py2-none-any\nTag: café\n", "WHEEL Tag headers do not match wheel filename"),
+        ("", "WHEEL Tag headers do not match wheel filename"),
+        (None, "Could not read WHEEL metadata"),
+    ],
+)
+def test_show_reports_wheel_metadata_tag_mismatch(
+    tmp_path,
+    caplog,
+    capsys,
+    headers,
+    expected_warning,
+):
+    wheel = tmp_path / "foo-1.0-py2.py3-none-any.whl"
+    with ZipFile(wheel, "w") as archive:
+        if headers is not None:
+            archive.writestr("foo-1.0.dist-info/WHEEL", f"Wheel-Version: 1.0\n{headers}")
+        archive.writestr("foo-1.0.dist-info/RECORD", "")
+
+    retval = execute(_make_args(wheel, allow_pure_python=True), argparse.ArgumentParser())
+
+    assert retval == 0
+    wheel_warnings = [
+        record.message for record in caplog.records if record.name == "auditwheel.wheeltools"
+    ]
+    if expected_warning is None:
+        assert wheel_warnings == []
+    else:
+        assert len(wheel_warnings) == 1
+        assert expected_warning in wheel_warnings[0]
+    output = json.loads(capsys.readouterr().out)
+    _validate_json(output)
+    assert output == {"version": 2, "wheel": wheel.name, "pure": True}
     assert "error" not in output
 
 

@@ -24,6 +24,7 @@ from auditwheel.genericpkgctx import InGenericPkgCtx
 from auditwheel.lddtree import DynamicExecutable, DynamicLibrary, ld_paths_from_arg, ldd
 from auditwheel.libc import Libc
 from auditwheel.policy import ExternalReference, Policy, WheelPolicies
+from auditwheel.wheeltools import InWheelCtx
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -127,6 +128,8 @@ def get_wheel_elfdata(
     wheel_fn: Path,
     exclude: frozenset[str],
     args_ldpaths: str | None,
+    *,
+    check_wheel_tags: bool = False,
 ) -> WheelElfData:
     full_elftree: dict[Path, DynamicExecutable] = {}
     nonpy_elftree: dict[Path, DynamicExecutable] = {}
@@ -143,6 +146,9 @@ def get_wheel_elfdata(
         args_ldpaths = ""
 
     with InGenericPkgCtx(wheel_fn) as ctx:
+        if check_wheel_tags and isinstance(ctx, InWheelCtx):
+            ctx.warn_on_wheel_tag_mismatch()
+
         shared_libraries_in_purelib = []
         shared_libraries_with_invalid_machine = []
 
@@ -519,8 +525,16 @@ def analyze_wheel_abi(
     allow_graft: bool,
     requested_policy_base_name: str | None = None,
     args_ldpaths: str | None = None,
+    check_wheel_tags: bool = False,
 ) -> WheelAbIInfo:
-    data = get_wheel_elfdata(libc, architecture, wheel_fn, exclude, args_ldpaths)
+    data = get_wheel_elfdata(
+        libc,
+        architecture,
+        wheel_fn,
+        exclude,
+        args_ldpaths,
+        check_wheel_tags=check_wheel_tags,
+    )
     policies = data.policies
     elftree_by_fn = data.full_elftree
     external_refs_by_fn = data.full_external_refs
