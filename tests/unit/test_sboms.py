@@ -1,17 +1,45 @@
 import hashlib
 from importlib import metadata
 from pathlib import Path
+from typing import Any
 from unittest.mock import call, patch
 
 import pytest
 
 from auditwheel._vendor.whichprovides import ProvidedBy
-from auditwheel.sboms import create_sbom_for_wheel
+from auditwheel.sboms import create_sbom_for_wheel, update_sbom_for_wheel
 
 
 def test_invalid_wheel_fname():
     with pytest.raises(ValueError, match="Failed to parse wheel file name"):
         create_sbom_for_wheel("not-a-wheel", [Path("path")])
+
+
+def test_update_sbom_dependency_references():
+    old_ref = "old-wheel-reference"
+    provider_ref = "pkg:deb/debian/libexample@1.2.3"
+    sbom: dict[str, Any] = {
+        "metadata": {"component": {"bom-ref": old_ref, "purl": "pkg:pypi/demo@1%2Blocal"}},
+        "components": [{"bom-ref": provider_ref, "purl": provider_ref}],
+        "dependencies": [
+            {"ref": old_ref, "dependsOn": [provider_ref]},
+            {"ref": provider_ref},
+            {"ref": "consumer", "dependsOn": [old_ref, provider_ref]},
+        ],
+    }
+    output = "demo-1+local-py3-none-manylinux_2_34_x86_64.whl"
+    new_ref = "pkg:pypi/demo@1%2Blocal?file_name=demo-1%2Blocal-py3-none-manylinux_2_34_x86_64.whl"
+    update_sbom_for_wheel(sbom, output)
+    assert sbom["metadata"]["component"]["purl"] == new_ref
+    assert sbom["components"] == [{"bom-ref": provider_ref, "purl": provider_ref}]
+    assert sbom["dependencies"] == [
+        {"ref": new_ref, "dependsOn": [provider_ref]},
+        {"ref": provider_ref},
+        {"ref": "consumer", "dependsOn": [new_ref, provider_ref]},
+    ]
+    update_sbom_for_wheel(sbom, output)
+    assert sbom["metadata"]["component"]["bom-ref"] == new_ref
+    assert sbom["dependencies"][0]["ref"] == new_ref
 
 
 @patch("auditwheel.sboms.whichprovides")

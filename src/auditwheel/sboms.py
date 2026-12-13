@@ -4,7 +4,7 @@ import hashlib
 import typing
 from importlib import metadata
 from typing import TYPE_CHECKING
-from urllib.parse import quote
+from urllib.parse import parse_qsl, quote, urlencode
 
 from auditwheel._vendor.whichprovides import whichprovides
 from auditwheel.wheeltools import WHEEL_INFO_RE
@@ -82,3 +82,25 @@ def create_sbom_for_wheel(
         sbom_dependencies.append({"ref": bom_ref})
 
     return sbom_data
+
+
+def update_sbom_for_wheel(sbom: dict[str, typing.Any], wheel_fname: str) -> None:
+    """Retag an auditwheel SBOM without changing its library provenance."""
+    component = sbom["metadata"]["component"]
+    old_ref = component["bom-ref"]
+    purl, _, query = component["purl"].partition("?")
+    qualifiers = dict(parse_qsl(query))
+    qualifiers["file_name"] = wheel_fname
+    new_ref = f"{purl}?{urlencode(qualifiers, quote_via=quote)}"
+
+    # Older auditwheel versions also put the wheel in the component list.
+    for entry in [component, *sbom.get("components", [])]:
+        if entry.get("bom-ref") == old_ref:
+            entry.update({"bom-ref": new_ref, "purl": new_ref})
+    for dependency in sbom.get("dependencies", []):
+        if dependency["ref"] == old_ref:
+            dependency["ref"] = new_ref
+        if "dependsOn" in dependency:
+            dependency["dependsOn"] = [
+                new_ref if ref == old_ref else ref for ref in dependency["dependsOn"]
+            ]
