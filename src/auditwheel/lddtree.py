@@ -459,6 +459,8 @@ def ldd(
     display: str | None = None,
     exclude: frozenset[str] = frozenset(),
     _all_libs: dict[str, DynamicLibrary] | None = None,
+    *,
+    ignore_runpath: bool = False,
 ) -> DynamicExecutable:
     """Parse the ELF dependency tree of the specified file
 
@@ -481,6 +483,9 @@ def ldd(
         List of soname (DT_NEEDED) to exclude from the tree
     _all_libs
         Recursive use only; dict of all libs we've seen
+    ignore_runpath
+        Ignore DT_RUNPATH when resolving dependencies, including transitive ones.
+        The parsed RUNPATH is still included in the result.
 
     Returns
     -------
@@ -610,9 +615,9 @@ def ldd(
     all_ldpaths = (
         ldpaths["rpath"]
         + rpaths
-        + runpaths
+        + ([] if ignore_runpath else runpaths)
         + ldpaths["env"]
-        + ldpaths["runpath"]
+        + ([] if ignore_runpath else ldpaths["runpath"])
         + ldpaths["conf"]
         + ldpaths["interp"]
     )
@@ -644,7 +649,16 @@ def ldd(
         _all_libs[soname] = DynamicLibrary(soname, fullpath, realpath)
         if realpath is None or fullpath is None:
             continue
-        dependency = ldd(realpath, root, prefix, ldpaths, fullpath, exclude, _all_libs)
+        dependency = ldd(
+            realpath,
+            root,
+            prefix,
+            ldpaths,
+            fullpath,
+            exclude,
+            _all_libs,
+            ignore_runpath=ignore_runpath,
+        )
         _all_libs[soname] = DynamicLibrary(
             soname,
             fullpath,

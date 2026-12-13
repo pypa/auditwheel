@@ -185,12 +185,13 @@ def test_ldd_propagates_dependency_stack_requirement(stack_requirement, tmp_path
     dependency_path = tmp_path / "libexample.so"
     dependency_path.write_bytes(so.read_bytes())
 
-    def dependency_ldd(path, *_args):
+    def dependency_ldd(path, *_args, ignore_runpath=False):
         assert path == dependency_path
         result = original_ldd(
             path,
             ldpaths={"conf": [], "env": [], "interp": []},
             exclude=frozenset({"*"}),
+            ignore_runpath=ignore_runpath,
         )
         return replace(result, executable_stack=stack_requirement)
 
