@@ -15,7 +15,7 @@ from auditwheel.elfutils import elf_read_dt_needed
 from auditwheel.hashfile import hashfile
 from auditwheel.lddtree import LIBPYTHON_RE
 from auditwheel.policy import get_replace_platforms
-from auditwheel.sboms import create_sbom_for_wheel
+from auditwheel.sboms import create_sbom_for_wheel, update_sbom_for_wheel
 from auditwheel.tools import is_subdir, unique_by_index
 from auditwheel.wheeltools import WHEEL_INFO_RE, InWheelCtx, add_platforms
 
@@ -147,10 +147,19 @@ def repair_wheel(
             wheel_fname=output_wheel.name,
             sbom_filepaths=sbom_filepaths,
         )
+        sbom_dir = Path(dist_info_dirs[0], "sboms")
+        sbom_path = sbom_dir / "auditwheel.cdx.json"
+        tag_only = not strip and not any(
+            refs[abis[0]].libs for refs in external_refs_by_fn.values()
+        )
+        if sbom_data is None and tag_only and sbom_path.is_file():
+            # Bundled libraries still have their original provenance. Only
+            # the wheel identity and references to it need to follow the tags.
+            sbom_data = json.loads(sbom_path.read_text())
+            update_sbom_for_wheel(sbom_data, output_wheel.name)
         if sbom_data:
-            sbom_dir = Path(dist_info_dirs[0], "sboms")
             sbom_dir.mkdir(exist_ok=True)
-            (sbom_dir / "auditwheel.cdx.json").write_text(json.dumps(sbom_data))
+            sbom_path.write_text(json.dumps(sbom_data))
 
     return output_wheel
 
