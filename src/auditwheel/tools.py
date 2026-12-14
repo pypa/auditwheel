@@ -197,7 +197,8 @@ class EnvironmentDefault(argparse.Action):
         type: type | None = None,  # noqa: A002
         **kwargs: Any,  # noqa: ANN401
     ) -> None:
-        self.env_default = os.environ.get(env)
+        # an empty variable is treated as unset
+        self.env_default = os.environ.get(env) or None
         self.env = env
         if self.env_default:
             if type:

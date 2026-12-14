@@ -88,6 +88,33 @@ def test_zip_environment_action(
     assert expected == args.zip
 
 
+def test_environment_action_empty_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUDITWHEEL_PLAT", "")
+    monkeypatch.setenv("AUDITWHEEL_ZIP_COMPRESSION_LEVEL", "")
+    p = argparse.ArgumentParser()
+    p.add_argument(
+        "--plat",
+        action=EnvironmentDefault,
+        env="AUDITWHEEL_PLAT",
+        dest="PLAT",
+        choices=["linux", "manylinux1", "manylinux2010"],
+        default="manylinux1",
+    )
+    p.add_argument(
+        "-z",
+        "--zip-compression-level",
+        action=EnvironmentDefault,
+        env="AUDITWHEEL_ZIP_COMPRESSION_LEVEL",
+        dest="zip",
+        type=int,
+        choices=_all_zip_level,
+        default=zlib.Z_DEFAULT_COMPRESSION,
+    )
+    args = p.parse_args([])
+    assert args.PLAT == "manylinux1"
+    assert args.zip == zlib.Z_DEFAULT_COMPRESSION
+
+
 def test_environment_action_invalid_plat_env(monkeypatch: pytest.MonkeyPatch) -> None:
     choices = ["linux", "manylinux1", "manylinux2010"]
     monkeypatch.setenv("AUDITWHEEL_PLAT", "foo")
