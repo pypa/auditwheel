@@ -3,7 +3,7 @@
 ## HEAD
 
 ### User-facing changes
-- [BUGFIX] ignore DT_RUNPATH when analyzing Android wheels targeting API levels below 24
+- [BUGFIX] ignore DT_RPATH on Android and DT_RUNPATH on Android API levels below 24
 - [BUGFIX] avoid duplicating the wheel component in SBOMs ([#750](https://github.com/pypa/auditwheel/issues/750))
 
 ## 6.8.2

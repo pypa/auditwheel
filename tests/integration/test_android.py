@@ -113,17 +113,24 @@ def test_analyze_wheel_abi():
     assert winfo.full_external_refs[Path(libcxx_module)] == winfo.external_refs
 
 
+def patchelf_path_args(path_tag, path):
+    if path_tag == "rpath":
+        return ["--force-rpath", "--set-rpath", path]
+    return ["--set-rpath", path]
+
+
 @pytest.fixture
-def runpath_wheel(tmp_path, api_level):
-    """Bundle a dependency which can only be found through the module's RUNPATH."""
+def path_wheel(tmp_path, api_level, path_tag):
+    """Bundle a dependency in a directory named by DT_RPATH or DT_RUNPATH."""
     wheel = tmp_path / libcxx_wheel.name.replace("android_24_", f"android_{api_level}_")
     with InWheelCtx(libcxx_wheel, wheel):
         Path("libs").mkdir()
         shutil.copy2(android_dir / "ldpaths/arg/libc++_shared.so", "libs")
         subprocess.run(
-            ["patchelf", "--set-rpath", "$ORIGIN/libs", libcxx_module],
+            ["patchelf", *patchelf_path_args(path_tag, "$ORIGIN/libs"), libcxx_module],
             check=True,
         )
+        assert elf_read_tag(Path(libcxx_module), path_tag) == "$ORIGIN/libs"
         metadata = next(Path().glob("*.dist-info/WHEEL"))
         metadata.write_text(
             metadata.read_text().replace("android_24_", f"android_{api_level}_"),
@@ -132,22 +139,23 @@ def runpath_wheel(tmp_path, api_level):
 
 
 @pytest.mark.parametrize("api_level", [21, 22, 23, 24, 35])
+@pytest.mark.parametrize("path_tag", ["rpath", "runpath"])
 @pytest.mark.parametrize("search_path", [None, "arg", "env"])
-def test_runpath_api_level(api_level, search_path, runpath_wheel, monkeypatch):
+def test_search_path_api_level(api_level, path_tag, search_path, path_wheel, monkeypatch):
     monkeypatch.delenv("AUDITWHEEL_LD_LIBRARY_PATH", raising=False)
     if search_path == "env":
         monkeypatch.setenv("AUDITWHEEL_LD_LIBRARY_PATH", "libs")
     winfo = analyze_wheel_abi(
         Libc.ANDROID,
         Architecture.aarch64,
-        runpath_wheel,
+        path_wheel,
         exclude=frozenset(),
         disable_isa_ext_check=False,
         allow_graft=False,
         args_ldpaths="libs" if search_path == "arg" else None,
     )
     policy_name = f"android_{api_level}_arm64_v8a"
-    if api_level < 24 and search_path is None:
+    if search_path is None and (path_tag == "rpath" or api_level < 24):
         assert winfo.external_refs[policy_name].libs == {"libc++_shared.so": None}
         assert winfo.overall_policy.name == "linux_aarch64"
     else:
@@ -156,32 +164,34 @@ def test_runpath_api_level(api_level, search_path, runpath_wheel, monkeypatch):
 
 
 @pytest.mark.parametrize("api_level", [21, 23, 24])
-def test_transitive_runpath_api_level(api_level, runpath_wheel, monkeypatch):
+@pytest.mark.parametrize("path_tag", ["rpath", "runpath"])
+def test_transitive_search_path_api_level(api_level, path_tag, path_wheel, monkeypatch):
     monkeypatch.delenv("AUDITWHEEL_LD_LIBRARY_PATH", raising=False)
-    with InWheelCtx(runpath_wheel, runpath_wheel):
+    with InWheelCtx(path_wheel, path_wheel):
         library = Path("libs/libc++_shared.so")
         leaf = Path("libs/leaf/libleaf.so")
         leaf.parent.mkdir()
         shutil.copy2(android_dir / "ldpaths/arg/libc++_shared.so", leaf)
         subprocess.run(["patchelf", "--set-soname", leaf.name, leaf], check=True)
+        path_args = patchelf_path_args(path_tag, "$ORIGIN/leaf")
         subprocess.run(
-            ["patchelf", "--add-needed", leaf.name, "--set-rpath", "$ORIGIN/leaf", library],
+            ["patchelf", "--add-needed", leaf.name, *path_args, library],
             check=True,
         )
 
-    # The direct dependency is available independently of RUNPATH. The transitive
-    # dependency must still be unresolved below API 24.
+    # The explicit path finds the direct dependency. Only the library's own
+    # search path can locate the transitive dependency.
     winfo = analyze_wheel_abi(
         Libc.ANDROID,
         Architecture.aarch64,
-        runpath_wheel,
+        path_wheel,
         exclude=frozenset(),
         disable_isa_ext_check=False,
         allow_graft=False,
         args_ldpaths="libs",
     )
     policy_name = f"android_{api_level}_arm64_v8a"
-    if api_level < 24:
+    if path_tag == "rpath" or api_level < 24:
         assert winfo.external_refs[policy_name].libs == {"libleaf.so": None}
         assert winfo.overall_policy.name == "linux_aarch64"
     else:

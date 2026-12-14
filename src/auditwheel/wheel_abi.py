@@ -143,8 +143,7 @@ def get_wheel_elfdata(
     if libc == Libc.ANDROID and args_ldpaths is None:
         args_ldpaths = ""
 
-    # Android only supports DT_RUNPATH starting with API level 24. Other search
-    # paths may still resolve the dependencies on older targets.
+    # Android ignores DT_RPATH at all API levels and supports DT_RUNPATH from API 24.
     ignore_runpath = libc == Libc.ANDROID and any(
         android_api_level(platform) < 24 for platform in get_wheel_platforms(wheel_fn.name)
     )
@@ -172,6 +171,7 @@ def get_wheel_elfdata(
                     fn,
                     exclude=exclude,
                     ldpaths=ld_paths_from_arg(args_ldpaths),
+                    ignore_rpath=libc == Libc.ANDROID,
                     ignore_runpath=ignore_runpath,
                 )
 
