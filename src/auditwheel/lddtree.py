@@ -83,6 +83,7 @@ class DynamicLibrary:
     realpath: Path | None
     platform: Platform | None = None
     needed: tuple[str, ...] = ()
+    executable_stack: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,15 @@ class DynamicExecutable:
     rpath: tuple[str, ...]
     runpath: tuple[str, ...]
     libraries: dict[str, DynamicLibrary]
+    executable_stack: bool | None = None
+
+
+def elf_has_executable_stack(elf: ELFFile) -> bool | None:
+    """Return the explicit stack requirement, or None if PT_GNU_STACK is absent."""
+    for segment in elf.iter_segments():
+        if segment.header.p_type == "PT_GNU_STACK":
+            return bool(segment.header.p_flags & 0x1)
+    return None
 
 
 def _get_platform(elf: ELFFile) -> Platform:
@@ -148,6 +158,15 @@ def _get_platform(elf: ELFFile) -> Platform:
                     if data != 0:
                         error_msg = "unknown x86_64 ISA"
                 break
+    elif base_arch == Architecture.loongarch64:
+        if (
+            flags & E_FLAGS.EF_LOONGARCH_ABI_MODIFIER_MASK
+        ) != E_FLAGS.EF_LOONGARCH_ABI_DOUBLE_FLOAT:
+            error_msg = "loongarch64 requires the LP64D ABI"
+        elif (flags & E_FLAGS.EF_LOONGARCH_OBJABI_MASK) != E_FLAGS.EF_LOONGARCH_OBJABI_V1:
+            error_msg = "loongarch64 requires object ABI v1"
+        if error_msg is not None:
+            base_arch = None
     elif base_arch == Architecture.armv7l:
         if (flags & E_FLAGS.EF_ARM_EABIMASK) != E_FLAGS.EF_ARM_EABI_VER5:
             error_msg = "Invalid ARM EABI version for armv7l"
@@ -456,7 +475,10 @@ def ldd(
     display: str | None = None,
     exclude: frozenset[str] = frozenset(),
     _all_libs: dict[str, DynamicLibrary] | None = None,
+    *,
     cwd: str | None = None,
+    ignore_rpath: bool = False,
+    ignore_runpath: bool = False,
 ) -> DynamicExecutable:
     """Parse the ELF dependency tree of the specified file
 
@@ -479,6 +501,14 @@ def ldd(
         List of soname (DT_NEEDED) to exclude from the tree
     _all_libs
         Recursive use only; dict of all libs we've seen
+    cwd
+        Working directory used to resolve relative environment paths.
+    ignore_rpath
+        Ignore DT_RPATH during dependency lookup, including transitive dependencies.
+        The parsed RPATH is still included in the result.
+    ignore_runpath
+        Ignore DT_RUNPATH when resolving dependencies, including transitive ones.
+        The parsed RUNPATH is still included in the result.
 
     Returns
     -------
@@ -516,6 +546,7 @@ def ldd(
 
         # get the platform
         platform = _get_platform(elf)
+        executable_stack = elf_has_executable_stack(elf)
 
         # If this is the first ELF, extract the interpreter.
         if _first:
@@ -605,11 +636,10 @@ def ldd(
     assert ldpaths is not None  # noqa: S101
 
     all_ldpaths = (
-        ldpaths["rpath"]
-        + rpaths
-        + runpaths
+        ([] if ignore_rpath else ldpaths["rpath"] + rpaths)
+        + ([] if ignore_runpath else runpaths)
         + ldpaths["env"]
-        + ldpaths["runpath"]
+        + ([] if ignore_runpath else ldpaths["runpath"])
         + ldpaths["conf"]
         + ldpaths["interp"]
     )
@@ -641,13 +671,24 @@ def ldd(
         _all_libs[soname] = DynamicLibrary(soname, fullpath, realpath)
         if realpath is None or fullpath is None:
             continue
-        dependency = ldd(realpath, root, prefix, ldpaths, fullpath, exclude, _all_libs)
+        dependency = ldd(
+            realpath,
+            root,
+            prefix,
+            ldpaths,
+            fullpath,
+            exclude,
+            _all_libs,
+            ignore_rpath=ignore_rpath,
+            ignore_runpath=ignore_runpath,
+        )
         _all_libs[soname] = DynamicLibrary(
             soname,
             fullpath,
             realpath,
             dependency.platform,
             dependency.needed,
+            dependency.executable_stack,
         )
 
     return DynamicExecutable(
@@ -660,4 +701,5 @@ def ldd(
         tuple(rpaths),
         tuple(runpaths),
         _all_libs,
+        executable_stack,
     )
