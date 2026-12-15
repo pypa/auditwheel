@@ -6,6 +6,8 @@ from importlib import metadata
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
+from packaging.utils import canonicalize_name
+
 from auditwheel._vendor.whichprovides import whichprovides
 from auditwheel.wheeltools import WHEEL_INFO_RE
 
@@ -32,7 +34,7 @@ def create_sbom_for_wheel(
     wheel_name = match.group("name")
     wheel_version = match.group("ver")
     wheel_purl = (
-        f"pkg:pypi/{quote(wheel_name, safe='')}@{quote(wheel_version, safe='')}"
+        f"pkg:pypi/{quote(canonicalize_name(wheel_name), safe='')}@{quote(wheel_version, safe='')}"
         f"?file_name={quote(wheel_fname, safe='')}"
     )
 
