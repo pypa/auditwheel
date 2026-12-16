@@ -19,9 +19,13 @@ BUNDLED_WHEELS = HERE / ".." / "bundled-wheels"
 @pytest.mark.parametrize(
     "soname",
     [
+        "libpython3.so",
         "libpython3.7m.so.1.0",
         "libpython3.9.so.1.0",
         "libpython3.10.so.1.0",
+        "libpython3.13t.so",
+        "libpython3.14td.so.1.0",
+        "libpython3.14.so.10",
         "libpython999.999.so.1.0",
     ],
 )
@@ -32,6 +36,7 @@ def test_libpython_re_match(soname: str) -> None:
 @pytest.mark.parametrize(
     "soname",
     [
+        "libpython3.13-so",
         "libpython3.7m.soa1.0",
         "libpython3.9.so.1a0",
     ],

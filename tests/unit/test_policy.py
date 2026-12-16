@@ -175,7 +175,7 @@ class TestPolicyAccess:
 class TestLddTreeExternalReferences:
     """Tests for lddtree_external_references."""
 
-    @pytest.mark.parametrize("libc", [Libc.GLIBC, Libc.ANDROID])
+    @pytest.mark.parametrize("libc", [Libc.GLIBC, Libc.MUSL, Libc.ANDROID])
     def test_filter_libs(self, libc):
         """Test the nested filter_libs function."""
         filtered_libs = [
@@ -185,7 +185,7 @@ class TestLddTreeExternalReferences:
         ]
         unfiltered_libs = ["libfoo.so.1.0", "libbar.so.999.999.999"]
         (filtered_libs if libc == Libc.ANDROID else unfiltered_libs).extend(
-            ("libpython3.13.so", "libpython3.so"),
+            ("libpython3.13.so", "libpython3.so", "libpython3.13t.so"),
         )
         libs = filtered_libs + unfiltered_libs
 

@@ -239,9 +239,7 @@ class WheelPolicies:
                     # 'ld64.so.1' on ppc64le
                     # 'ld-linux*' on other platforms
                     continue
-                if self.libc == Libc.ANDROID and (
-                    lib == "libpython3.so" or LIBPYTHON_RE.match(lib)
-                ):
+                if self.libc == Libc.ANDROID and LIBPYTHON_RE.match(lib):
                     # libpython dependencies are normal on Android.
                     continue
                 if lib in whitelist:
