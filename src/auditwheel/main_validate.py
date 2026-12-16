@@ -23,6 +23,7 @@ import argparse
 import json
 import logging
 from pathlib import Path
+from typing import Any
 
 from packaging.utils import InvalidWheelFilename
 
@@ -34,7 +35,7 @@ from auditwheel.wheeltools import get_wheel_architecture, get_wheel_libc
 logger = logging.getLogger(__name__)
 
 
-def configure_parser(sub_parsers: argparse._SubParsersAction) -> None:
+def configure_parser(sub_parsers: argparse._SubParsersAction[Any]) -> None:
     help_ = "Validate a wheel for external shared library dependencies."
     p = sub_parsers.add_parser("validate", help=help_, description=help_)
     p.add_argument("WHEEL_FILE", type=Path, help="Path to wheel file.")
@@ -58,14 +59,12 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if not wheel_file.is_file():
         parser.error(f"cannot access {wheel_file}. No such file")
 
-    is_pure_python = False
     try:
         arch = get_wheel_architecture(fn)
     except InvalidWheelFilename as e:
         parser.error(str(e))
     except (WheelToolsError, NonPlatformWheelError) as e:
         logger.warning("The architecture could not be deduced from the wheel filename")
-        is_pure_python = isinstance(e, NonPlatformWheelError)
         arch = None
 
     try:
@@ -92,10 +91,10 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
     policies = winfo.policies
     libs = winfo.external_refs[policies.highest.name].libs
-    policy_upgrades: dict = {}
+    policy_upgrades: dict[str, Any] = {}
     for p in policies:
         if p > winfo.overall_policy:
-            entry: dict = {}
+            entry: dict[str, Any] = {}
             p_libs = winfo.external_refs[p.name].libs
             if len(p_libs):
                 entry["libs_to_eliminate"] = sorted(p_libs.keys())
@@ -139,7 +138,6 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         return 1 if has_issues else 0
 
     # Non-JSON output - reuse show's display logic
-    policies_obj = winfo.policies
     libs_with_versions = [f"{k} with versions {v}" for k, v in winfo.versioned_symbols.items()]
 
     printp(
