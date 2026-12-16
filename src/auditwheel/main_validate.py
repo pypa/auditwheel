@@ -63,7 +63,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         arch = get_wheel_architecture(fn)
     except InvalidWheelFilename as e:
         parser.error(str(e))
-    except (WheelToolsError, NonPlatformWheelError) as e:
+    except (WheelToolsError, NonPlatformWheelError):
         logger.warning("The architecture could not be deduced from the wheel filename")
         arch = None
 
