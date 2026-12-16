@@ -22,21 +22,19 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import sys
 from pathlib import Path
 
 from packaging.utils import InvalidWheelFilename
 
 from auditwheel import options
 from auditwheel.error import NonPlatformWheelError, WheelToolsError
-from auditwheel.json import json as auditwheel_json
 from auditwheel.wheel_abi import analyze_wheel_abi
 from auditwheel.wheeltools import get_wheel_architecture, get_wheel_libc
 
 logger = logging.getLogger(__name__)
 
 
-def configure_parser(sub_parsers: argparse._SubParsersAction) -> None:  # noqa: ANN401
+def configure_parser(sub_parsers: argparse._SubParsersAction) -> None:
     help_ = "Validate a wheel for external shared library dependencies."
     p = sub_parsers.add_parser("validate", help=help_, description=help_)
     p.add_argument("WHEEL_FILE", type=Path, help="Path to wheel file.")
@@ -128,7 +126,15 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             "policy_upgrades": policy_upgrades,
         }
         # Exit 1 if any problems detected
-        has_issues = bool(policy_upgrades) or bool(winfo.versioned_symbols) or bool(libs) or bool(winfo.unknown_executable_stack) or bool(winfo.pyfpe_policy == policies.linux) or bool(winfo.ucs_policy == policies.linux) or bool(winfo.machine_policy == policies.linux)
+        has_issues = (
+            bool(policy_upgrades)
+            or bool(winfo.versioned_symbols)
+            or bool(libs)
+            or bool(winfo.unknown_executable_stack)
+            or bool(winfo.pyfpe_policy == policies.linux)
+            or bool(winfo.ucs_policy == policies.linux)
+            or bool(winfo.machine_policy == policies.linux)
+        )
         print(json.dumps(result))
         return 1 if has_issues else 0
 
@@ -218,11 +224,19 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                     printp(f"From {key}: " + ", ".join(sorted(blacklist[key])))
 
     # Exit 1 if issues found, 0 if clean
-    has_issues = bool(policy_upgrades) or bool(winfo.versioned_symbols) or bool(libs) or bool(winfo.unknown_executable_stack) or bool(winfo.pyfpe_policy == policies.linux) or bool(winfo.ucs_policy == policies.linux) or bool(winfo.machine_policy == policies.linux)
+    has_issues = (
+        bool(policy_upgrades)
+        or bool(winfo.versioned_symbols)
+        or bool(libs)
+        or bool(winfo.unknown_executable_stack)
+        or bool(winfo.pyfpe_policy == policies.linux)
+        or bool(winfo.ucs_policy == policies.linux)
+        or bool(winfo.machine_policy == policies.linux)
+    )
     return 1 if has_issues else 0
 
 
-def printp(text: str) -> None:  # noqa: ANN401
+def printp(text: str) -> None:
     from textwrap import wrap
 
     print()
