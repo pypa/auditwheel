@@ -3,7 +3,9 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import shutil
 import subprocess
+import sys
 import time
 import zipfile
 from datetime import UTC, datetime
@@ -169,8 +171,13 @@ def dir2zip(
                 zinfo = zipfile.ZipInfo.from_file(fname, out_fname)
                 zinfo.date_time = date_time_args
                 zinfo.compress_type = compression
-                with fname.open("rb") as fp:
-                    z.writestr(zinfo, fp.read(), compresslevel=zip_compression_level)
+                if sys.version_info >= (3, 13):
+                    zinfo.compress_level = zip_compression_level
+                else:
+                    # ZipFile.open uses the level from ZipInfo, made public in 3.13.
+                    zinfo._compresslevel = zip_compression_level  # noqa: SLF001
+                with fname.open("rb") as fp, z.open(zinfo, "w") as member:
+                    shutil.copyfileobj(fp, member)
     logger.debug(
         "dir2zip from %s to %s takes %s",
         in_dir,
