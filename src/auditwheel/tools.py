@@ -175,7 +175,7 @@ def dir2zip(
                     zinfo.compress_level = zip_compression_level
                 else:
                     # ZipFile.open uses the level from ZipInfo, made public in 3.13.
-                    zinfo._compresslevel = zip_compression_level  # noqa: SLF001
+                    zinfo._compresslevel = zip_compression_level  # type: ignore[attr-defined]  # noqa: SLF001
                 with fname.open("rb") as fp, z.open(zinfo, "w") as member:
                     shutil.copyfileobj(fp, member)
     logger.debug(
