@@ -201,7 +201,11 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         printp("The wheel requires no external shared libraries! :)")
     else:
         printp("The following external shared libraries are required by the wheel:")
-        print(json.dumps(dict(sorted(libs.items()))))
+        print(
+            json.dumps(
+                {str(k): str(v) if v else None for k, v in sorted(libs.items())},
+            ),
+        )
 
     for p in policies:
         if p > winfo.overall_policy:
