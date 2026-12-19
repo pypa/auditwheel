@@ -24,6 +24,7 @@ from auditwheel.genericpkgctx import InGenericPkgCtx
 from auditwheel.lddtree import DynamicExecutable, DynamicLibrary, ld_paths_from_arg, ldd
 from auditwheel.libc import Libc
 from auditwheel.policy import ExternalReference, Policy, WheelPolicies
+from auditwheel.wheeltools import android_api_level, get_wheel_platforms
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -142,6 +143,11 @@ def get_wheel_elfdata(
     if libc == Libc.ANDROID and args_ldpaths is None:
         args_ldpaths = ""
 
+    # Android ignores DT_RPATH at all API levels and supports DT_RUNPATH from API 24.
+    ignore_runpath = libc == Libc.ANDROID and any(
+        android_api_level(platform) < 24 for platform in get_wheel_platforms(wheel_fn.name)
+    )
+
     with InGenericPkgCtx(wheel_fn) as ctx:
         shared_libraries_in_purelib = []
         shared_libraries_with_invalid_machine = []
@@ -161,7 +167,13 @@ def get_wheel_elfdata(
             # to fail and there's no need to do further checks
             if not shared_libraries_in_purelib:
                 log.debug("processing: %s", fn)
-                elftree = ldd(fn, exclude=exclude, ldpaths=ld_paths_from_arg(args_ldpaths))
+                elftree = ldd(
+                    fn,
+                    exclude=exclude,
+                    ldpaths=ld_paths_from_arg(args_ldpaths),
+                    ignore_rpath=libc == Libc.ANDROID,
+                    ignore_runpath=ignore_runpath,
+                )
 
                 try:
                     elf_arch = elftree.platform.baseline_architecture

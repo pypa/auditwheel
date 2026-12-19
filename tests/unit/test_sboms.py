@@ -67,6 +67,34 @@ def test_create_sbom(whichprovides):
     }
 
 
+@pytest.mark.parametrize(
+    ("wheel_fname", "expected_purl_name"),
+    [
+        ("test_package-0.0.1-cp312-cp312-linux_x86_64.whl", "test-package"),
+        ("PyYAML-6.0.2-cp312-cp312-linux_x86_64.whl", "pyyaml"),
+    ],
+)
+@patch("auditwheel.sboms.whichprovides")
+def test_create_sbom_normalizes_purl_name(whichprovides, wheel_fname, expected_purl_name):
+    whichprovides.return_value = {
+        "path": ProvidedBy(
+            package_type="deb",
+            package_name="python3",
+            package_version="3.10.6",
+            distro="ubuntu",
+        ),
+    }
+
+    sbom = create_sbom_for_wheel(wheel_fname, [Path("path")])
+
+    assert sbom is not None
+    version = wheel_fname.split("-")[1]
+    expected_purl = f"pkg:pypi/{expected_purl_name}@{version}?file_name={wheel_fname}"
+    assert sbom["metadata"]["component"]["purl"] == expected_purl
+    assert sbom["metadata"]["component"]["bom-ref"] == expected_purl
+    assert sbom["dependencies"][0]["ref"] == expected_purl
+
+
 @patch("auditwheel.sboms.whichprovides")
 def test_create_sbom_component_order_is_deterministic(whichprovides):
     # Two .so files from the same RPM package (identical purl), reproducing
