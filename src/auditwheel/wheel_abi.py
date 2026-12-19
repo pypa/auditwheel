@@ -148,6 +148,9 @@ def get_wheel_elfdata(
         android_api_level(platform) < 24 for platform in get_wheel_platforms(wheel_fn.name)
     )
 
+    orig_cwd = str(Path.cwd())
+    base_ldpaths = ld_paths_from_arg(args_ldpaths, cwd=orig_cwd)
+
     with InGenericPkgCtx(wheel_fn) as ctx:
         shared_libraries_in_purelib = []
         shared_libraries_with_invalid_machine = []
@@ -170,7 +173,8 @@ def get_wheel_elfdata(
                 elftree = ldd(
                     fn,
                     exclude=exclude,
-                    ldpaths=ld_paths_from_arg(args_ldpaths),
+                    ldpaths=None if base_ldpaths is None else base_ldpaths.copy(),
+                    cwd=orig_cwd,
                     ignore_rpath=libc == Libc.ANDROID,
                     ignore_runpath=ignore_runpath,
                 )
