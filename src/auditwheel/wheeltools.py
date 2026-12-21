@@ -93,11 +93,15 @@ def rewrite_record(bdist_dir: Path) -> None:
                 hash_ = ""
                 size = ""
             else:
-                data = path.read_bytes()
-                digest = hashlib.sha256(data).digest()
-                sha256 = urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+                hasher = hashlib.sha256()
+                size_bytes = 0
+                with path.open("rb") as stream:
+                    while block := stream.read(65536):
+                        hasher.update(block)
+                        size_bytes += len(block)
+                sha256 = urlsafe_b64encode(hasher.digest()).rstrip(b"=").decode("ascii")
                 hash_ = f"sha256={sha256}"
-                size = f"{len(data)}"
+                size = str(size_bytes)
             record_path_ = path.relative_to(bdist_dir).as_posix()
             writer.writerow((record_path_, hash_, size))
 
