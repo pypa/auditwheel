@@ -5,6 +5,7 @@
 ### User-facing changes
 - [BUGFIX] ignore DT_RPATH on Android and DT_RUNPATH on Android API levels below 24
 - [BUGFIX] avoid duplicating the wheel component in SBOMs ([#750](https://github.com/pypa/auditwheel/issues/750))
+- [BUGFIX] keep hyphenated Alpine package names, such as `krb5-libs`, whole in SBOM purls ([#777](https://github.com/pypa/auditwheel/issues/777))
 
 ## 6.8.2
 
