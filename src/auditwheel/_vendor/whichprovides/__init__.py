@@ -18,7 +18,11 @@ __all__ = ["ProvidedBy", "whichprovides"]
 __version__ = "0.4.0"
 
 _OS_RELEASE_LINES_RE = re.compile(r"^([A-Z_]+)=(?:\"([^\"]*)\"|(.*))$", re.MULTILINE)
-_APK_WHO_OWNS_RE = re.compile(r" is owned by ([^\s\-]+)-([^\s]+)$", re.MULTILINE)
+# APK package names can contain hyphens, but versions always start with a digit
+# and end with the package release ("-r<N>"), so split at the hyphen before that.
+_APK_WHO_OWNS_RE = re.compile(
+    r" is owned by ([^\s]+)-([0-9][^\s\-]*-r[0-9]+)$", re.MULTILINE
+)
 _DPKG_SEARCH_RE = re.compile(r"^([^:]+):")
 _DPKG_VERSION_RE = re.compile(r"^Version: ([^\s]+)", re.MULTILINE)
 _APT_FILE_SEARCH_RE = re.compile(r"^([^:]+): (.+)$", re.MULTILINE)
