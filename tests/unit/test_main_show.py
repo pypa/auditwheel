@@ -7,12 +7,14 @@ from importlib.resources import files
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from jsonschema import validate
 
+from auditwheel.elfutils import ElfHardening
 from auditwheel.error import NonPlatformWheelError
-from auditwheel.main_show import execute
+from auditwheel.main_show import configure_parser, execute
 
 _SCHEMA = json.loads(files("auditwheel").joinpath("show-schema.json").read_text())
 
@@ -144,8 +146,18 @@ def _make_args(
         ALLOW_PURE_PY_WHEEL=allow_pure_python,
         LDPATHS=None,
         JSON=use_json,
+        HARDENING=False,
         verbose=0,
     )
+
+
+def test_hardening_parser_accepts_option():
+    parser = argparse.ArgumentParser()
+    configure_parser(parser.add_subparsers())
+
+    args = parser.parse_args(["show", "--hardening", "example.whl"])
+
+    assert args.HARDENING is True
 
 
 def test_basic_json_output(tmp_path, capsys, patch_wheel_abi):
@@ -263,6 +275,54 @@ def test_json_boolean_flags(tmp_path, capsys, patch_wheel_abi, flag_kwarg, outpu
     output = json.loads(capsys.readouterr().out)
     _validate_json(output)
     assert output[output_key] is True
+
+
+def test_hardening_output_includes_every_elf_file(tmp_path, capsys, patch_wheel_abi, monkeypatch):
+    wheel = tmp_path / "foo-1.0-cp39-cp39-linux_x86_64.whl"
+    wheel.touch()
+    patch_wheel_abi(return_value=_make_winfo())
+    monkeypatch.setattr(
+        "auditwheel.main_show.wheel_hardening",
+        lambda _wheel: [
+            ("pkg/extension.so", ElfHardening(True, True, True, False, True)),
+            ("pkg/other.so", ElfHardening(False, False, None, None, False)),
+            ("pkg/unreadable.so", None),
+        ],
+    )
+    args = _make_args(wheel, use_json=False)
+    args.HARDENING = True
+
+    assert execute(args, argparse.ArgumentParser()) == 0
+    lines = [line.split() for line in capsys.readouterr().out.splitlines() if ".so" in line]
+    assert lines == [
+        ["extension.so", "present", "present", "present", "absent"],
+        ["other.so", "absent", "absent", "N/A", "N/A"],
+        ["unreadable.so", "unknown", "unknown", "unknown", "unknown"],
+    ]
+
+
+def test_hardening_rejects_json_output(tmp_path):
+    wheel = tmp_path / "foo-1.0-cp39-cp39-linux_x86_64.whl"
+    args = _make_args(wheel)
+    args.HARDENING = True
+
+    with pytest.raises(SystemExit) as exc_info:
+        execute(args, argparse.ArgumentParser())
+
+    assert exc_info.value.code == 2
+
+
+def test_default_show_does_not_read_hardening_info(tmp_path, capsys, patch_wheel_abi, monkeypatch):
+    wheel = tmp_path / "foo-1.0-cp39-cp39-linux_x86_64.whl"
+    wheel.touch()
+    patch_wheel_abi(return_value=_make_winfo())
+    monkeypatch.setattr(
+        "auditwheel.main_show.wheel_hardening",
+        Mock(side_effect=AssertionError("hardening was requested unexpectedly")),
+    )
+
+    assert execute(_make_args(wheel, use_json=False), argparse.ArgumentParser()) == 0
+    assert "consistent with the following" in capsys.readouterr().out
 
 
 def test_no_json_flag_uses_text_output(tmp_path, capsys, patch_wheel_abi):

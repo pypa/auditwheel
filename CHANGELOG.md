@@ -3,6 +3,7 @@
 ## HEAD
 
 ### User-facing changes
+- [FEATURE] add opt-in per-file hardening information to `auditwheel show` ([#773](https://github.com/pypa/auditwheel/issues/773))
 - [BUGFIX] ignore DT_RPATH on Android and DT_RUNPATH on Android API levels below 24
 - [BUGFIX] avoid duplicating the wheel component in SBOMs ([#750](https://github.com/pypa/auditwheel/issues/750))
 
