@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from packaging.utils import InvalidWheelFilename
 
 from auditwheel import options
+from auditwheel.elfutils import wheel_hardening
 
 if TYPE_CHECKING:
     import argparse
@@ -30,6 +31,13 @@ def configure_parser(sub_parsers: Any) -> None:  # noqa: ANN401
     options.disable_isa_check(p)
     options.allow_pure_python_wheel(p)
     options.ldpaths(p)
+    p.add_argument(
+        "--hardening",
+        dest="HARDENING",
+        action="store_true",
+        default=False,
+        help="Show RELRO, immediate binding, and x86 hardening properties for each ELF file",
+    )
     p.set_defaults(func=execute)
 
 
@@ -83,11 +91,51 @@ def _output_json(fn: str, winfo: WheelAbIInfo) -> None:
     print(json.dumps(result))
 
 
+def _hardening_status(*, value: bool | None) -> str:
+    if value is None:
+        return "unknown"
+    return "present" if value else "absent"
+
+
+def _output_hardening(wheel_file: Path) -> None:
+    rows = []
+    for member, info in wheel_hardening(wheel_file):
+        if info is None:
+            values = ("unknown", "unknown", "unknown", "unknown")
+        else:
+            values = (
+                _hardening_status(value=info.relro),
+                _hardening_status(value=info.immediate_binding),
+                _hardening_status(value=info.shadow_stack)
+                if info.supports_x86_properties
+                else "N/A",
+                (
+                    _hardening_status(value=info.indirect_branch_tracking)
+                    if info.supports_x86_properties
+                    else "N/A"
+                ),
+            )
+        rows.append((Path(member).name, *values))
+
+    columns = ("ELF file", "RELRO", "NOW", "SHSTK", "IBT")
+    widths = [max(len(column), *(len(row[i]) for row in rows)) for i, column in enumerate(columns)]
+    print()
+    for row in (columns, *rows):
+        print(
+            "  ".join(
+                value.ljust(width) for value, width in zip(row, widths, strict=True)
+            ).rstrip(),
+        )
+
+
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     from auditwheel import json
     from auditwheel.error import NonPlatformWheelError, WheelToolsError
     from auditwheel.wheel_abi import analyze_wheel_abi
     from auditwheel.wheeltools import get_wheel_architecture, get_wheel_libc
+
+    if args.HARDENING and args.JSON:
+        parser.error("--hardening cannot be combined with --json")
 
     wheel_file: Path = args.WHEEL_FILE
     fn = wheel_file.name
@@ -137,6 +185,9 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         return 0
 
     policies = winfo.policies
+
+    if args.HARDENING:
+        _output_hardening(wheel_file)
 
     libs_with_versions = [f"{k} with versions {v}" for k, v in winfo.versioned_symbols.items()]
 
