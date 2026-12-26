@@ -202,6 +202,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             "a recent manylinux image.",
         )
         if args.verbose < 1:
+            printp("Run auditwheel -v show to see the dependency and policy details.")
             return 0
 
     libs = winfo.external_refs[policies.lowest.name].libs
