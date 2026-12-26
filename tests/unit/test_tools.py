@@ -18,6 +18,8 @@ from auditwheel.tools import EnvironmentDefault, dir2zip, is_subdir, zip2dir
         (None, "manylinux2010", "manylinux2010"),
         ("manylinux2010", None, "manylinux2010"),
         ("manylinux2010", "linux", "linux"),
+        ("", None, "manylinux1"),
+        ("", "manylinux2010", "manylinux2010"),
     ],
 )
 def test_plat_environment_action(
@@ -30,7 +32,7 @@ def test_plat_environment_action(
     argv = []
     if passed:
         argv = ["--plat", passed]
-    if environ:
+    if environ is not None:
         monkeypatch.setenv("AUDITWHEEL_PLAT", environ)
     p = argparse.ArgumentParser()
     p.add_argument(
@@ -57,11 +59,13 @@ _all_zip_level: list[int] = list(
         (0, None, 0),
         (0, 1, 1),
         (6, 1, 1),
+        ("", None, -1),
+        ("", 1, 1),
     ],
 )
 def test_zip_environment_action(
     monkeypatch: pytest.MonkeyPatch,
-    environ: int | None,
+    environ: int | str | None,
     passed: int | None,
     expected: int,
 ) -> None:
@@ -86,33 +90,6 @@ def test_zip_environment_action(
     )
     args = p.parse_args(argv)
     assert expected == args.zip
-
-
-def test_environment_action_empty_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AUDITWHEEL_PLAT", "")
-    monkeypatch.setenv("AUDITWHEEL_ZIP_COMPRESSION_LEVEL", "")
-    p = argparse.ArgumentParser()
-    p.add_argument(
-        "--plat",
-        action=EnvironmentDefault,
-        env="AUDITWHEEL_PLAT",
-        dest="PLAT",
-        choices=["linux", "manylinux1", "manylinux2010"],
-        default="manylinux1",
-    )
-    p.add_argument(
-        "-z",
-        "--zip-compression-level",
-        action=EnvironmentDefault,
-        env="AUDITWHEEL_ZIP_COMPRESSION_LEVEL",
-        dest="zip",
-        type=int,
-        choices=_all_zip_level,
-        default=zlib.Z_DEFAULT_COMPRESSION,
-    )
-    args = p.parse_args([])
-    assert args.PLAT == "manylinux1"
-    assert args.zip == zlib.Z_DEFAULT_COMPRESSION
 
 
 def test_environment_action_invalid_plat_env(monkeypatch: pytest.MonkeyPatch) -> None:
