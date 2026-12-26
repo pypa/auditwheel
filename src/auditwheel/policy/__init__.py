@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from auditwheel.architecture import Architecture
-from auditwheel.elfutils import filter_undefined_symbols
+from auditwheel.elfutils import filter_undefined_symbols, get_undefined_symbols
 from auditwheel.error import InvalidLibcError
 from auditwheel.lddtree import LIBPYTHON_RE
 from auditwheel.libc import Libc
@@ -260,6 +260,8 @@ class WheelPolicies:
             return reqs
 
         ret: dict[str, ExternalReference] = {}
+        # reading the symbol table is slow: do it at most once, not once per policy
+        undef_symbols: set[str] | None = None
         for p in self._policies:
             needed_external_libs: set[str] = set()
             blacklist = {}
@@ -272,10 +274,10 @@ class WheelPolicies:
                 whitelist = p.whitelist
                 blacklist_libs = set(p.blacklist.keys()) & set(lddtree.needed)
                 blacklist_reduced = {k: p.blacklist[k] for k in blacklist_libs}
-                blacklist = filter_undefined_symbols(
-                    lddtree.realpath,
-                    blacklist_reduced,
-                )
+                if blacklist_reduced:
+                    if undef_symbols is None:
+                        undef_symbols = get_undefined_symbols(lddtree.realpath)
+                    blacklist = filter_undefined_symbols(undef_symbols, blacklist_reduced)
                 needed_external_libs = get_req_external(
                     set(filter_libs(lddtree.needed, whitelist)),
                     whitelist,

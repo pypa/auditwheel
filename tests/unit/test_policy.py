@@ -4,6 +4,7 @@ import json
 import re
 from contextlib import nullcontext as does_not_raise
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -228,6 +229,43 @@ class TestLddTreeExternalReferences:
                 assert set(full_external_refs[policy].libs) == set()
             else:
                 assert set(full_external_refs[policy].libs) == set(unfiltered_libs)
+
+    @pytest.mark.parametrize(
+        ("lib", "expected_reads"),
+        [("libz.so.1", 1), ("libm.so.6", 1), ("libfoo.so.1", 0)],
+    )
+    @patch("auditwheel.elfutils.ELFFile")
+    def test_undefined_symbols_read_once(self, elffile_mock, lib, expected_reads, tmp_path):
+        """The symbol table is read at most once, whatever the number of policies."""
+        symbol = MagicMock()
+        symbol.name = "inflate_fast"
+        symbol.__getitem__.side_effect = {
+            "st_shndx": "SHN_UNDEF",
+            "st_info": {"bind": "STB_GLOBAL"},
+        }.__getitem__
+        section = elffile_mock.return_value.get_section_by_name.return_value
+        section.iter_symbols.return_value = [symbol]
+
+        elf_path = tmp_path / "fake.so"
+        elf_path.touch()
+        lddtree = DynamicExecutable(
+            interpreter=None,
+            libc=Libc.GLIBC,
+            path=str(elf_path),
+            realpath=elf_path,
+            platform=Platform("", 64, True, "EM_X86_64", Architecture.x86_64, None, None),
+            needed=(lib,),
+            libraries={lib: DynamicLibrary(lib, f"/path/to/{lib}", Path(f"/path/to/{lib}"))},
+            rpath=(),
+            runpath=(),
+        )
+        policies = WheelPolicies(libc=Libc.GLIBC, arch=Architecture.x86_64)
+        refs = policies.lddtree_external_references(lddtree, tmp_path)
+
+        assert elffile_mock.call_count == expected_reads
+        for policy in policies:
+            blacklisted = "inflate_fast" in policy.blacklist.get(lib, ())
+            assert refs[policy.name].blacklist == ({lib: ["inflate_fast"]} if blacklisted else {})
 
 
 @pytest.mark.parametrize(

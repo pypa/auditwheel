@@ -134,12 +134,10 @@ def get_undefined_symbols(path: Path) -> set[str]:
 
 
 def filter_undefined_symbols(
-    path: Path,
+    undef_symbols: set[str],
     symbols: dict[str, frozenset[str]],
 ) -> dict[str, list[str]]:
-    if not symbols:
-        return {}
-    undef_symbols = set("*") | get_undefined_symbols(path)
+    undef_symbols = {"*"} | undef_symbols
     result = {}
     for lib, sym_list in symbols.items():
         intersection = sym_list & undef_symbols
