@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import csv
+import hashlib
 import re
 import shutil
 import tempfile
 import zipfile
+import zlib
+from base64 import urlsafe_b64encode
 from pathlib import Path
 
 import pytest
@@ -138,6 +142,45 @@ def test_inwheel_tmpdir(tmp_path, monkeypatch):
     with InWheelCtx(wheel_path, tmp_path / wheel_path.name) as context:
         Path(context._tmpdir.name).relative_to(tmpdir_symlink)
         context.name.relative_to(tmpdir)
+
+
+@pytest.mark.parametrize("level", [zlib.Z_NO_COMPRESSION, zlib.Z_BEST_COMPRESSION])
+def test_inwheel_repack_records_large_and_empty_members(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    level: int,
+) -> None:
+    wheel_name = "testpkg-0.0.1-py3-none-any.whl"
+    source = tmp_path / wheel_name
+    destination = tmp_path / "out" / wheel_name
+    destination.parent.mkdir()
+    record = "testpkg-0.0.1.dist-info/RECORD"
+    files = {"testpkg/weights.bin": b"test payload" * 20000 + b"tail", "testpkg/empty": b""}
+    with zipfile.ZipFile(source, "w") as wheel:
+        for name, data in files.items():
+            wheel.writestr(name, data)
+        wheel.writestr(record, "")
+
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "315532800")
+    with InWheelCtx(source, destination) as ctx:
+        ctx.zip_compression_level = level
+
+    with zipfile.ZipFile(destination) as wheel:
+        rows = {
+            name: (digest, size)
+            for name, digest, size in csv.reader(wheel.read(record).decode().splitlines())
+        }
+        assert rows[record] == ("", "")
+        for name, data in files.items():
+            digest = urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
+            assert rows[name] == (f"sha256={digest}", str(len(data)))
+            assert wheel.read(name) == data
+            info = wheel.getinfo(name)
+            assert info.date_time == (1980, 1, 1, 0, 0, 0)
+            if level == zlib.Z_NO_COMPRESSION:
+                assert info.compress_size >= len(data)
+            elif data:
+                assert info.compress_size < len(data)
 
 
 def test_inwheel_no_manager(tmp_path):
