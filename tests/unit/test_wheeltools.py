@@ -183,6 +183,23 @@ def test_inwheel_repack_records_large_and_empty_members(
                 assert info.compress_size < len(data)
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_inwheel_failure_preserves_output(tmp_path, existing):
+    wheel = HERE / "../bundled-wheels/glibc/testsimple-0.0.1-cp313-cp313-linux_x86_64.whl"
+    output = tmp_path / wheel.name
+    if existing:
+        output.write_bytes(b"original")
+    cwd = Path.cwd()
+    msg = "incomplete repair"
+    with pytest.raises(ValueError, match=msg), InWheelCtx(wheel, output):
+        raise ValueError(msg)
+    assert Path.cwd() == cwd
+    if existing:
+        assert output.read_bytes() == b"original"
+    else:
+        assert not output.exists()
+
+
 def test_inwheel_no_manager(tmp_path):
     wheel_path = HERE / "../bundled-wheels/glibc/testsimple-0.0.1-cp313-cp313-linux_x86_64.whl"
     context = InWheelCtx(wheel_path, tmp_path / wheel_path.name)
