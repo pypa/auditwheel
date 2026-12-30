@@ -443,16 +443,16 @@ def find_lib(
         path = os.path.join(ldpath, lib)
         target = Path(readlink(path, root, prefixed=True))
 
-        if target.exists():
+        if target.is_file():
             try:
                 with open(target, "rb") as f:
                     libelf = ELFFile(f)
                     compatible = platform.is_compatible(_get_platform(libelf))
-            except (ELFError, OSError) as e:
-                # A candidate that is not a readable ELF file (e.g. a GNU ld
-                # linker script, a directory, or a truncated file) cannot
-                # satisfy the dependency; keep searching like the dynamic
-                # loader does instead of aborting the whole analysis.
+            except ELFError as e:
+                # A candidate that is not an ELF file (e.g. a GNU ld linker
+                # script or a truncated file) cannot satisfy the dependency;
+                # keep searching like the dynamic loader does instead of
+                # aborting the whole analysis. I/O errors still propagate.
                 log.debug("skipping %s: %s", target, e)
                 continue
             if compatible:
