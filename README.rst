@@ -64,6 +64,11 @@ Installation
 Examples
 --------
 
+For a worked example that explains how to choose a manylinux target and
+read the tags in the repaired filename, see
+`Inspect and repair a Linux wheel
+<https://github.com/pypa/auditwheel/blob/main/docs/index.rst>`_.
+
 Inspecting a wheel: ::
 
     $ auditwheel show cffi-1.5.0-cp35-cp35m-linux_x86_64.whl
@@ -140,6 +145,12 @@ To update these images manually, run: ::
     docker pull quay.io/pypa/musllinux_1_2_x86_64
 
 You may also remove these images using ``docker rmi``.
+
+To build the user guide locally, run the following from the repository root
+and open ``build/docs/index.html``::
+
+    python -m pip install -r docs/requirements.txt
+    python -m sphinx -W -b html docs build/docs
 
 Code of Conduct
 ---------------
