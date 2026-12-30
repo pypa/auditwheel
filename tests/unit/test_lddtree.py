@@ -8,7 +8,7 @@ from elftools.elf.elffile import ELFFile
 
 from auditwheel import lddtree
 from auditwheel.architecture import Architecture
-from auditwheel.lddtree import LIBPYTHON_RE, ld_paths_from_arg, ldd, parse_ld_paths
+from auditwheel.lddtree import LIBPYTHON_RE, find_lib, ld_paths_from_arg, ldd, parse_ld_paths
 from auditwheel.libc import Libc
 from auditwheel.tools import zip2dir
 
@@ -207,3 +207,32 @@ def test_ldd_propagates_dependency_stack_requirement(stack_requirement, tmp_path
     resolved = [library for library in result.libraries.values() if library.realpath is not None]
     assert resolved
     assert all(library.executable_stack is stack_requirement for library in resolved)
+
+
+@pytest.mark.parametrize("invalid", ["linker-script", "directory", "truncated"])
+def test_find_lib_skips_non_elf_candidates(invalid, tmp_path):
+    wheel = BUNDLED_WHEELS / "glibc/testsimple-0.0.1-cp313-cp313-linux_x86_64.whl"
+    unpacked = tmp_path / "unpacked"
+    zip2dir(wheel, unpacked)
+    valid_elf = next(unpacked.glob("*.so"))
+    platform = ldd(valid_elf, ldpaths={"conf": [], "env": [], "interp": []}).platform
+
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    candidate = first / "libfoo.so.1"
+    if invalid == "linker-script":
+        candidate.write_text("GROUP ( /usr/lib/libfoo.so.1 )\n")
+    elif invalid == "directory":
+        candidate.mkdir()
+    else:
+        candidate.write_bytes(valid_elf.read_bytes()[:64])
+    (second / "libfoo.so.1").write_bytes(valid_elf.read_bytes())
+
+    realpath, fullpath = find_lib(platform, "libfoo.so.1", [str(first), str(second)])
+
+    assert realpath == second / "libfoo.so.1"
+    assert fullpath == str(second / "libfoo.so.1")
+    # With no valid candidate anywhere, the library is simply not found.
+    assert find_lib(platform, "libfoo.so.1", [str(first)]) == (None, None)
