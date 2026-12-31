@@ -93,11 +93,11 @@ def rewrite_record(bdist_dir: Path) -> None:
                 hash_ = ""
                 size = ""
             else:
-                data = path.read_bytes()
-                digest = hashlib.sha256(data).digest()
+                with path.open("rb") as stream:
+                    size = str(os.fstat(stream.fileno()).st_size)
+                    digest = hashlib.file_digest(stream, "sha256").digest()
                 sha256 = urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
                 hash_ = f"sha256={sha256}"
-                size = f"{len(data)}"
             record_path_ = path.relative_to(bdist_dir).as_posix()
             writer.writerow((record_path_, hash_, size))
 
@@ -136,7 +136,7 @@ class InWheel(InTemporaryDirectory):
         value: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        if self.out_wheel is not None:
+        if exc is None and self.out_wheel is not None:
             rewrite_record(self.name)
             date_time = None
             timestamp = os.environ.get("SOURCE_DATE_EPOCH")
