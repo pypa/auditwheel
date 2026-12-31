@@ -18,6 +18,8 @@ from auditwheel.tools import EnvironmentDefault, dir2zip, is_subdir, zip2dir
         (None, "manylinux2010", "manylinux2010"),
         ("manylinux2010", None, "manylinux2010"),
         ("manylinux2010", "linux", "linux"),
+        ("", None, "manylinux1"),
+        ("", "manylinux2010", "manylinux2010"),
     ],
 )
 def test_plat_environment_action(
@@ -30,7 +32,7 @@ def test_plat_environment_action(
     argv = []
     if passed:
         argv = ["--plat", passed]
-    if environ:
+    if environ is not None:
         monkeypatch.setenv("AUDITWHEEL_PLAT", environ)
     p = argparse.ArgumentParser()
     p.add_argument(
@@ -57,11 +59,13 @@ _all_zip_level: list[int] = list(
         (0, None, 0),
         (0, 1, 1),
         (6, 1, 1),
+        ("", None, -1),
+        ("", 1, 1),
     ],
 )
 def test_zip_environment_action(
     monkeypatch: pytest.MonkeyPatch,
-    environ: int | None,
+    environ: int | str | None,
     passed: int | None,
     expected: int,
 ) -> None:
