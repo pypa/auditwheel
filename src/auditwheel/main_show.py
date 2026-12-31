@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Any
 from packaging.utils import InvalidWheelFilename
 
 from auditwheel import options
-from auditwheel.elfutils import wheel_hardening
 
 if TYPE_CHECKING:
     import argparse
@@ -97,25 +96,20 @@ def _hardening_status(*, value: bool | None) -> str:
     return "present" if value else "absent"
 
 
-def _output_hardening(wheel_file: Path) -> None:
+def _output_hardening(winfo: WheelAbIInfo) -> None:
     rows = []
-    for member, info in wheel_hardening(wheel_file):
-        if info is None:
-            values = ("unknown", "unknown", "unknown", "unknown")
-        else:
-            values = (
-                _hardening_status(value=info.relro),
-                _hardening_status(value=info.immediate_binding),
-                _hardening_status(value=info.shadow_stack)
+    for member, info in winfo.hardening.items():
+        values = (
+            _hardening_status(value=info.relro),
+            _hardening_status(value=info.immediate_binding),
+            _hardening_status(value=info.shadow_stack) if info.supports_x86_properties else "N/A",
+            (
+                _hardening_status(value=info.indirect_branch_tracking)
                 if info.supports_x86_properties
-                else "N/A",
-                (
-                    _hardening_status(value=info.indirect_branch_tracking)
-                    if info.supports_x86_properties
-                    else "N/A"
-                ),
-            )
-        rows.append((Path(member).name, *values))
+                else "N/A"
+            ),
+        )
+        rows.append((member.name, *values))
 
     columns = ("ELF file", "RELRO", "NOW", "SHSTK", "IBT")
     widths = [max(len(column), *(len(row[i]) for row in rows)) for i, column in enumerate(columns)]
@@ -168,6 +162,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             frozenset(),
             disable_isa_ext_check=args.DISABLE_ISA_EXT_CHECK,
             allow_graft=False,
+            collect_hardening=args.HARDENING,
             args_ldpaths=args.LDPATHS,
         )
     except NonPlatformWheelError as e:
@@ -187,7 +182,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     policies = winfo.policies
 
     if args.HARDENING:
-        _output_hardening(wheel_file)
+        _output_hardening(winfo)
 
     libs_with_versions = [f"{k} with versions {v}" for k, v in winfo.versioned_symbols.items()]
 

@@ -20,7 +20,6 @@ from auditwheel.elfutils import (
     elf_read_dt_needed,
     elf_references_pyfpe_jbuf,
     get_undefined_symbols,
-    wheel_hardening,
 )
 from auditwheel.lddtree import elf_has_executable_stack
 
@@ -125,31 +124,6 @@ def test_elf_hardening_marks_non_x86_properties_not_applicable():
     assert result.indirect_branch_tracking is None
 
 
-@pytest.mark.parametrize("missing_member", [False, True])
-def test_wheel_hardening_uses_record_members(tmp_path, missing_member):
-    member = "missing.so" if missing_member else "extension.so"
-    wheel = tmp_path / "example-1.0-py3-none-any.whl"
-    with ZipFile(wheel, "w") as archive:
-        archive.writestr(
-            "example-1.0.dist-info/RECORD",
-            f"{member},sha256=,0\nnotes.txt,sha256=,0\n",
-        )
-        archive.writestr("notes.txt", "not an ELF file")
-        if not missing_member:
-            archive.write("tests/integration/libffi.so.5", "extension.so")
-
-    result = wheel_hardening(wheel)
-
-    assert [name for name, _ in result] == [member]
-    if missing_member:
-        assert result[0][1] is None
-    else:
-        info = result[0][1]
-        assert info is not None
-        assert isinstance(info.relro, bool)
-        assert isinstance(info.immediate_binding, bool)
-
-
 def test_elf_hardening_absent_dynamic_tags():
     elf = Mock()
     elf.header = {"e_machine": "EM_X86_64"}
@@ -165,7 +139,8 @@ def test_elf_hardening_absent_dynamic_tags():
         ("DT_BIND_NOW", 0, True),
         ("DT_FLAGS", 8, True),
         ("DT_FLAGS_1", 1, True),
-        ("DT_NEEDED", 0, False),
+        ("DT_NEEDED", 8, False),
+        ("DT_FLAGS_1", 8, False),
     ],
 )
 def test_elf_hardening_dynamic_tags(tag_name, flags, expected):

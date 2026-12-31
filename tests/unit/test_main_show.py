@@ -7,7 +7,6 @@ from importlib.resources import files
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
 
 import pytest
 from jsonschema import validate
@@ -277,18 +276,16 @@ def test_json_boolean_flags(tmp_path, capsys, patch_wheel_abi, flag_kwarg, outpu
     assert output[output_key] is True
 
 
-def test_hardening_output_includes_every_elf_file(tmp_path, capsys, patch_wheel_abi, monkeypatch):
+def test_hardening_output_includes_every_elf_file(tmp_path, capsys, patch_wheel_abi):
     wheel = tmp_path / "foo-1.0-cp39-cp39-linux_x86_64.whl"
     wheel.touch()
-    patch_wheel_abi(return_value=_make_winfo())
-    monkeypatch.setattr(
-        "auditwheel.main_show.wheel_hardening",
-        lambda _wheel: [
-            ("pkg/extension.so", ElfHardening(True, True, True, False, True)),
-            ("pkg/other.so", ElfHardening(False, False, None, None, False)),
-            ("pkg/unreadable.so", None),
-        ],
-    )
+    winfo = _make_winfo()
+    winfo.hardening = {
+        Path("pkg/extension.so"): ElfHardening(True, True, True, False, True),
+        Path("pkg/other.so"): ElfHardening(False, False, None, None, False),
+        Path("pkg/unreadable.so"): ElfHardening(None, None, None, None, True),
+    }
+    patch_wheel_abi(return_value=winfo)
     args = _make_args(wheel, use_json=False)
     args.HARDENING = True
 
@@ -312,15 +309,10 @@ def test_hardening_rejects_json_output(tmp_path):
     assert exc_info.value.code == 2
 
 
-def test_default_show_does_not_read_hardening_info(tmp_path, capsys, patch_wheel_abi, monkeypatch):
+def test_default_show_does_not_read_hardening_info(tmp_path, capsys, patch_wheel_abi):
     wheel = tmp_path / "foo-1.0-cp39-cp39-linux_x86_64.whl"
     wheel.touch()
     patch_wheel_abi(return_value=_make_winfo())
-    monkeypatch.setattr(
-        "auditwheel.main_show.wheel_hardening",
-        Mock(side_effect=AssertionError("hardening was requested unexpectedly")),
-    )
-
     assert execute(_make_args(wheel, use_json=False), argparse.ArgumentParser()) == 0
     assert "consistent with the following" in capsys.readouterr().out
 

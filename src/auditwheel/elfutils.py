@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-import csv
 from dataclasses import dataclass
-from io import BytesIO
 from typing import TYPE_CHECKING, TypeVar
-from zipfile import ZipFile
 
 from elftools.common.exceptions import ELFError
 from elftools.elf.dynamic import DynamicSection
@@ -73,7 +70,9 @@ def elf_hardening(elf: ELFFile) -> ElfHardening:
                 if tag.entry.d_tag == "DT_BIND_NOW":
                     immediate_binding = True
                 flags = getattr(tag, "d_flags", 0) | getattr(tag.entry, "d_val", 0)
-                if flags & 8 or (tag.entry.d_tag == "DT_FLAGS_1" and flags & 1):
+                if (tag.entry.d_tag == "DT_FLAGS" and flags & 8) or (
+                    tag.entry.d_tag == "DT_FLAGS_1" and flags & 1
+                ):
                     immediate_binding = True
     except (ELFError, TypeError, ValueError):
         immediate_binding = None
@@ -87,34 +86,6 @@ def elf_hardening(elf: ELFFile) -> ElfHardening:
         indirect_branch_tracking=None if features is None else bool(features & 1),
         supports_x86_properties=supports_x86,
     )
-
-
-def wheel_hardening(wheel_path: Path) -> list[tuple[str, ElfHardening | None]]:
-    """Return hardening metadata for RECORD-listed ELF members in a wheel."""
-    records: list[str] = []
-    with ZipFile(wheel_path) as archive:
-        for info in archive.infolist():
-            if info.filename.endswith(".dist-info/RECORD"):
-                with archive.open(info) as record_file:
-                    rows = csv.reader(line.decode("utf-8") for line in record_file)
-                    records.extend(row[0] for row in rows if row)
-
-    result: list[tuple[str, ElfHardening | None]] = []
-    with ZipFile(wheel_path) as archive:
-        for member in records:
-            try:
-                data = archive.read(member)
-            except KeyError:
-                result.append((member, None))
-                continue
-            if not data.startswith(b"\x7fELF"):
-                continue
-            try:
-                hardening = elf_hardening(ELFFile(BytesIO(data)))
-            except (ELFError, KeyError, TypeError, ValueError):
-                hardening = None
-            result.append((member, hardening))
-    return result
 
 
 def elf_read_dt_needed(fn: Path) -> list[str]:

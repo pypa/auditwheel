@@ -15,6 +15,20 @@ from auditwheel.policy import ExternalReference, WheelPolicies
 
 
 class TestGetWheelElfdata:
+    def test_hardening_is_opt_in(self) -> None:
+        wheel = (
+            Path(__file__).parents[1]
+            / "bundled-wheels/glibc/testsimple-0.0.1-cp313-cp313-linux_x86_64.whl"
+        )
+        args = (Libc.GLIBC, Architecture.x86_64, wheel, frozenset[str](), "")
+        assert not wheel_abi.get_wheel_elfdata(*args, collect_hardening=False).hardening
+        data = wheel_abi.get_wheel_elfdata(*args, collect_hardening=True)
+        assert data.hardening.keys() == data.full_elftree.keys()
+        assert len(data.hardening) == 1
+        info = next(iter(data.hardening.values()))
+        assert isinstance(info.relro, bool)
+        assert isinstance(info.immediate_binding, bool)
+
     @pytest.mark.parametrize(
         ("filenames", "message"),
         [
