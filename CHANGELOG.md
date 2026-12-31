@@ -3,6 +3,7 @@
 ## HEAD
 
 ### User-facing changes
+- [BUGFIX] include Debian packages in SBOMs for files under symlinked `/lib` paths ([#754](https://github.com/pypa/auditwheel/issues/754))
 - [BUGFIX] leave the output wheel untouched when an exception interrupts repair
 - [FEATURE] reduce peak memory when rebuilding wheels with large files
 - [BUGFIX] ignore DT_RPATH on Android and DT_RUNPATH on Android API levels below 24
