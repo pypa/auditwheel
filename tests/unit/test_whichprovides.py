@@ -8,7 +8,9 @@ from auditwheel._vendor import whichprovides as whichprovides_module
 
 @pytest.mark.parametrize("owned_path", ["original", "resolved"])
 def test_dpkg_lookup_tries_original_path_before_resolved_path(
-    tmp_path, monkeypatch, owned_path
+    tmp_path,
+    monkeypatch,
+    owned_path,
 ):
     original_path = tmp_path / "lib" / "liblzma.so.5.4.1"
     resolved_path = tmp_path / "usr" / "lib" / "x86_64-linux-gnu" / "liblzma.so.5.4.1"
@@ -57,7 +59,7 @@ def test_dpkg_lookup_tries_original_path_before_resolved_path(
             package_name="liblzma5",
             package_version="5.2.5-2.1",
             distro="debian",
-        )
+        ),
     }
     expected_queries = [str(original_path)]
     if owned_path == "resolved":
