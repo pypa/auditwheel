@@ -209,7 +209,11 @@ class WheelPolicies:
         required_vers: dict[str, set[str]] = {}
         for symbols in versioned_symbols.values():
             for symbol in symbols:
-                sym_name, _, _ = symbol.partition("_")
+                # zlib-ng's ZLIB_NG_* tags are unrelated to zlib's ZLIB_* ones
+                if symbol.startswith("ZLIB_NG_"):
+                    sym_name = "ZLIB_NG"
+                else:
+                    sym_name, _, _ = symbol.partition("_")
                 required_vers.setdefault(sym_name, set()).add(symbol)
         for p in self._policies[::-1]:
             policy_sym_vers = {
