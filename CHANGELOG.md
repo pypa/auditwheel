@@ -7,6 +7,7 @@
 - [FEATURE] reduce peak memory when rebuilding wheels with large files
 - [BUGFIX] ignore DT_RPATH on Android and DT_RUNPATH on Android API levels below 24
 - [BUGFIX] avoid duplicating the wheel component in SBOMs ([#750](https://github.com/pypa/auditwheel/issues/750))
+- [BUGFIX] skip non-ELF files (e.g. linker scripts) when searching for a dependency instead of crashing
 
 ## 6.8.2
 

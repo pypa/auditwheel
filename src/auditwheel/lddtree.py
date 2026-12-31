@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from fnmatch import fnmatch
 from pathlib import Path
 
+from elftools.common.exceptions import ELFError
 from elftools.elf.constants import E_FLAGS
 from elftools.elf.dynamic import DynamicSegment
 from elftools.elf.elffile import ELFFile
@@ -442,11 +443,20 @@ def find_lib(
         path = os.path.join(ldpath, lib)
         target = Path(readlink(path, root, prefixed=True))
 
-        if target.exists():
-            with open(target, "rb") as f:
-                libelf = ELFFile(f)
-                if platform.is_compatible(_get_platform(libelf)):
-                    return target, path
+        if target.is_file():
+            try:
+                with open(target, "rb") as f:
+                    libelf = ELFFile(f)
+                    compatible = platform.is_compatible(_get_platform(libelf))
+            except ELFError as e:
+                # A candidate that is not an ELF file (e.g. a GNU ld linker
+                # script or a truncated file) cannot satisfy the dependency;
+                # keep searching like the dynamic loader does instead of
+                # aborting the whole analysis. I/O errors still propagate.
+                log.debug("skipping %s: %s", target, e)
+                continue
+            if compatible:
+                return target, path
 
     return None, None
 
