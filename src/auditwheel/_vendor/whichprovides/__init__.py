@@ -305,6 +305,7 @@ def _package_providers() -> list[type[PackageProvider]]:
     return sorted(all_subclasses(PackageProvider), key=lambda p: p._resolve_order)
 
 
+
 def whichprovides(filepath: typing.Union[str, list[str]]) -> dict[str, ProvidedBy]:
     """Return a package URL (PURL) for the package that provides a file"""
     if isinstance(filepath, str):
@@ -312,14 +313,12 @@ def whichprovides(filepath: typing.Union[str, list[str]]) -> dict[str, ProvidedB
     else:
         filepaths = filepath
 
-    # Link between the original path to the resolved
-    # path and then allocate a structure for results.
-    resolved_filepaths = {
-        str(pathlib.Path(filepath).resolve()): filepath for filepath in filepaths
+    original_to_resolved = {
+        filepath: str(pathlib.Path(filepath).resolve()) for filepath in filepaths
     }
     filepath_provided_by: dict[str, ProvidedBy] = {}
     for package_provider in _package_providers():
-        remaining = set(resolved_filepaths) - set(filepath_provided_by)
+        remaining = set(original_to_resolved) - set(filepath_provided_by)
         if not remaining:
             break
         if not package_provider.is_available():
@@ -327,10 +326,23 @@ def whichprovides(filepath: typing.Union[str, list[str]]) -> dict[str, ProvidedB
         results = package_provider.whichprovides(remaining)
         filepath_provided_by.update(results)
 
-    return {
-        resolved_filepaths[filepath]: value
-        for filepath, value in filepath_provided_by.items()
-    }
+        remaining = set(original_to_resolved) - set(filepath_provided_by)
+        resolved = {
+            original_to_resolved[filepath]
+            for filepath in remaining
+            if original_to_resolved[filepath] != filepath
+        }
+        if resolved:
+            results = package_provider.whichprovides(resolved)
+            filepath_provided_by.update(
+                {
+                    filepath: results[original_to_resolved[filepath]]
+                    for filepath in remaining
+                    if original_to_resolved[filepath] in results
+                }
+            )
+
+    return filepath_provided_by
 
 
 def _main():
