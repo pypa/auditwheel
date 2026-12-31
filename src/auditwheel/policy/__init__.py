@@ -5,11 +5,12 @@ import logging
 import re
 from collections import defaultdict
 from dataclasses import dataclass, replace
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from auditwheel import elfutils
 from auditwheel.architecture import Architecture
-from auditwheel.elfutils import filter_undefined_symbols
 from auditwheel.error import InvalidLibcError
 from auditwheel.lddtree import LIBPYTHON_RE
 from auditwheel.libc import Libc
@@ -228,6 +229,11 @@ class WheelPolicies:
         lddtree: DynamicExecutable,
         wheel_path: Path,
     ) -> dict[str, ExternalReference]:
+        @cache
+        def dependency_symbols(path: Path) -> set[str]:
+            # Match the wildcard used by filter_undefined_symbols.
+            return elfutils.get_undefined_symbols(path) | {"*"}
+
         def filter_libs(
             libs: Iterable[str],
             whitelist: frozenset[str],
@@ -262,7 +268,7 @@ class WheelPolicies:
         ret: dict[str, ExternalReference] = {}
         for p in self._policies:
             needed_external_libs: set[str] = set()
-            blacklist = {}
+            blacklist: dict[str, list[str]] = {}
 
             if p != self.linux:
                 # special-case the generic linux platform here, because it
@@ -272,7 +278,7 @@ class WheelPolicies:
                 whitelist = p.whitelist
                 blacklist_libs = set(p.blacklist.keys()) & set(lddtree.needed)
                 blacklist_reduced = {k: p.blacklist[k] for k in blacklist_libs}
-                blacklist = filter_undefined_symbols(
+                blacklist = elfutils.filter_undefined_symbols(
                     lddtree.realpath,
                     blacklist_reduced,
                 )
@@ -283,14 +289,21 @@ class WheelPolicies:
 
             pol_ext_deps: dict[str, Path | None] = {}
             for lib in needed_external_libs:
-                if is_subdir(lddtree.libraries[lib].realpath, wheel_path):
+                # Check imports both before grafting and when the library is already bundled.
+                dependency = lddtree.libraries[lib]
+                if dependency.realpath is not None:
+                    for name in p.blacklist.keys() & dependency.needed:
+                        found = p.blacklist[name] & dependency_symbols(dependency.realpath)
+                        if found:
+                            blacklist[name] = sorted(found.union(blacklist.get(name, ())))
+                if is_subdir(dependency.realpath, wheel_path):
                     # we didn't filter libs that resolved via RPATH out
                     # earlier because we wanted to make sure to pick up
                     # our elf's indirect dependencies. But now we want to
                     # filter these ones out, since they're not "external".
                     logger.debug("RPATH FTW: %s", lib)
                     continue
-                pol_ext_deps[lib] = lddtree.libraries[lib].realpath
+                pol_ext_deps[lib] = dependency.realpath
             ret[p.name] = ExternalReference(pol_ext_deps, blacklist, p)
         return ret
 

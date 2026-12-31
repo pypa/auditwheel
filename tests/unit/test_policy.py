@@ -175,6 +175,49 @@ class TestPolicyAccess:
 class TestLddTreeExternalReferences:
     """Tests for lddtree_external_references."""
 
+    @pytest.mark.parametrize("direct", [False, True])
+    @pytest.mark.parametrize("directory", ["/wheel", "/outside", None])
+    @pytest.mark.parametrize("symbol", ["gzdirect", "uncompress2"])
+    def test_transitive_blacklist(self, monkeypatch, directory, symbol, direct):
+        policies = WheelPolicies(
+            libc=Libc.MUSL,
+            arch=Architecture.x86_64,
+            musl_policy="musllinux_1_2",
+        )
+        helper = Path(directory) / "libhelper.so" if directory else None
+        extension = Path("/wheel/ext.so")
+        tree = DynamicExecutable(
+            interpreter=None,
+            libc=Libc.MUSL,
+            path=str(extension),
+            realpath=extension,
+            platform=Platform("", 64, True, "EM_X86_64", Architecture.x86_64, None, None),
+            needed=("libhelper.so", "libz.so.1") if direct else ("libhelper.so",),
+            libraries={
+                "libhelper.so": DynamicLibrary(
+                    "libhelper.so",
+                    str(helper) if helper else None,
+                    helper,
+                    needed=("libz.so.1",) if helper else (),
+                ),
+            },
+            rpath=(),
+            runpath=(),
+        )
+
+        def read_symbols(path):
+            assert path is not None
+            return {"inflate_fast"} if path == extension else {symbol}
+
+        monkeypatch.setattr("auditwheel.elfutils.get_undefined_symbols", read_symbols)
+        refs = policies.lddtree_external_references(tree, Path("/wheel"))
+        policy = refs["musllinux_1_2_x86_64"]
+        expected = ["inflate_fast"] if direct else []
+        if helper and symbol == "uncompress2":
+            expected.append(symbol)
+        assert policy.blacklist == ({"libz.so.1": expected} if expected else {})
+        assert policy.libs == ({} if directory == "/wheel" else {"libhelper.so": helper})
+
     @pytest.mark.parametrize("libc", [Libc.GLIBC, Libc.MUSL, Libc.ANDROID])
     def test_filter_libs(self, libc):
         """Test the nested filter_libs function."""
