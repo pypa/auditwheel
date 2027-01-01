@@ -73,6 +73,7 @@ def _make_winfo(
     external_libs: dict[str, Path | None] | None = None,
     policy_upgrades_libs: dict[str, Path | None] | None = None,
     policy_upgrades_blacklist: dict[str, list[str]] | None = None,
+    hardening: dict[Path, ElfHardening] | None = None,
 ) -> argparse.Namespace:
     policies = _FakePolicies()
 
@@ -99,6 +100,7 @@ def _make_winfo(
         sym_policy=overall_policy,
         versioned_symbols=versioned_symbols or {},
         external_refs=external_refs,
+        hardening=hardening or {},
     )
 
 
@@ -119,17 +121,20 @@ def patch_wheel_abi(monkeypatch):
     )
 
     state: dict[str, Any] = {}
+    calls: list[dict[str, Any]] = []
 
     def _set(*, return_value=None, side_effect=None):
         state["return_value"] = return_value
         state["side_effect"] = side_effect
 
-    def _analyze(*_args, **_kwargs):
+    def _analyze(*_args, **kwargs):
+        calls.append(kwargs)
         if state.get("side_effect") is not None:
             raise state["side_effect"]
         return state["return_value"]
 
     monkeypatch.setattr("auditwheel.wheel_abi.analyze_wheel_abi", _analyze)
+    _set.calls = calls  # type: ignore[attr-defined]
     return _set
 
 
@@ -309,12 +314,58 @@ def test_hardening_rejects_json_output(tmp_path):
     assert exc_info.value.code == 2
 
 
-def test_default_show_does_not_read_hardening_info(tmp_path, capsys, patch_wheel_abi):
+def test_default_show_reports_inconsistent_hardening(tmp_path, capsys, patch_wheel_abi):
+    wheel = tmp_path / "foo-1.0-cp39-cp39-linux_x86_64.whl"
+    wheel.touch()
+    winfo = _make_winfo(
+        hardening={
+            Path("pkg/one.so"): ElfHardening(True, True, True, True, True),
+            Path("pkg/two.so"): ElfHardening(True, True, True, True, True),
+            Path("pkg/three.so"): ElfHardening(True, True, False, True, True),
+            # Non-x86 files have no SHSTK value, so they don't count.
+            Path("pkg/arm.so"): ElfHardening(True, True, None, None, False),
+        },
+    )
+    patch_wheel_abi(return_value=winfo)
+
+    assert execute(_make_args(wheel, use_json=False), argparse.ArgumentParser()) == 0
+
+    out = capsys.readouterr().out
+    assert "This wheel contains ELF files with inconsistent hardening properties:" in out
+    assert "  SHSTK: present in 2 files, missing in 1 file." in out
+    assert "Run auditwheel show --hardening for per-file details." in out
+    assert "RELRO:" not in out
+    assert patch_wheel_abi.calls[-1]["collect_hardening"] is True
+
+
+def test_default_show_quiet_when_hardening_is_consistent(tmp_path, capsys, patch_wheel_abi):
+    wheel = tmp_path / "foo-1.0-cp39-cp39-linux_x86_64.whl"
+    wheel.touch()
+    winfo = _make_winfo(
+        hardening={
+            Path("pkg/one.so"): ElfHardening(True, True, True, True, True),
+            Path("pkg/two.so"): ElfHardening(True, True, True, True, True),
+        },
+    )
+    patch_wheel_abi(return_value=winfo)
+
+    assert execute(_make_args(wheel, use_json=False), argparse.ArgumentParser()) == 0
+
+    out = capsys.readouterr().out
+    assert "inconsistent hardening properties" not in out
+    assert "consistent with the following" in out
+
+
+def test_json_output_does_not_collect_hardening(tmp_path, capsys, patch_wheel_abi):
     wheel = tmp_path / "foo-1.0-cp39-cp39-linux_x86_64.whl"
     wheel.touch()
     patch_wheel_abi(return_value=_make_winfo())
-    assert execute(_make_args(wheel, use_json=False), argparse.ArgumentParser()) == 0
-    assert "consistent with the following" in capsys.readouterr().out
+
+    assert execute(_make_args(wheel, use_json=True), argparse.ArgumentParser()) == 0
+
+    output = json.loads(capsys.readouterr().out)
+    _validate_json(output)
+    assert patch_wheel_abi.calls[-1]["collect_hardening"] is False
 
 
 def test_no_json_flag_uses_text_output(tmp_path, capsys, patch_wheel_abi):

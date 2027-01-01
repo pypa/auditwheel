@@ -99,6 +99,11 @@ support and ``IBT`` is indirect branch tracking. These x86 properties are marked
 ``unknown``. This option only adds diagnostics and does not modify the wheel. It
 cannot be combined with ``--json``.
 
+The normal ``auditwheel show`` text output also prints a short summary when the
+wheel's ELF files disagree on a hardening property, such as ``SHSTK: present in
+23 files, missing in 1 file.``, and points to ``--hardening`` for the per-file
+details. The JSON output and schema are unchanged.
+
 Repairing a wheel. ::
 
     $ auditwheel repair cffi-1.5.2-cp35-cp35m-linux_x86_64.whl

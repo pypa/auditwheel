@@ -96,6 +96,40 @@ def _hardening_status(*, value: bool | None) -> str:
     return "present" if value else "absent"
 
 
+def _file_count(count: int) -> str:
+    return f"{count} file" if count == 1 else f"{count} files"
+
+
+def _output_hardening_summary(winfo: WheelAbIInfo) -> None:
+    counts = {name: [0, 0] for name in ("RELRO", "NOW", "SHSTK", "IBT")}
+    for info in winfo.hardening.values():
+        properties = (
+            ("RELRO", info.relro),
+            ("NOW", info.immediate_binding),
+            ("SHSTK", info.shadow_stack if info.supports_x86_properties else None),
+            ("IBT", info.indirect_branch_tracking if info.supports_x86_properties else None),
+        )
+        for name, value in properties:
+            if value is True:
+                counts[name][0] += 1
+            elif value is False:
+                counts[name][1] += 1
+    lines = []
+    for name, (present, missing) in counts.items():
+        if present and missing:
+            lines.append(
+                f"  {name}: present in {_file_count(present)}, missing in {_file_count(missing)}.",
+            )
+    if not lines:
+        return
+
+    print()
+    print("This wheel contains ELF files with inconsistent hardening properties:")
+    print("\n".join(lines))
+    print()
+    print("Run auditwheel show --hardening for per-file details.")
+
+
 def _output_hardening(winfo: WheelAbIInfo) -> None:
     rows = []
     for member, info in winfo.hardening.items():
@@ -162,7 +196,9 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             frozenset(),
             disable_isa_ext_check=args.DISABLE_ISA_EXT_CHECK,
             allow_graft=False,
-            collect_hardening=args.HARDENING,
+            # The text output reports inconsistent hardening properties by
+            # default; JSON output and its schema are unchanged.
+            collect_hardening=not args.JSON,
             args_ldpaths=args.LDPATHS,
         )
     except NonPlatformWheelError as e:
@@ -181,6 +217,7 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
     policies = winfo.policies
 
+    _output_hardening_summary(winfo)
     if args.HARDENING:
         _output_hardening(winfo)
 

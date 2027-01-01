@@ -3,7 +3,7 @@
 ## HEAD
 
 ### User-facing changes
-- [FEATURE] add opt-in per-file hardening information to `auditwheel show` ([#773](https://github.com/pypa/auditwheel/issues/773))
+- [FEATURE] add opt-in per-file hardening information and a default summary of inconsistent ELF hardening properties to `auditwheel show` ([#773](https://github.com/pypa/auditwheel/issues/773))
 - [BUGFIX] leave the output wheel untouched when an exception interrupts repair
 - [FEATURE] reduce peak memory when rebuilding wheels with large files
 - [BUGFIX] ignore DT_RPATH on Android and DT_RUNPATH on Android API levels below 24
