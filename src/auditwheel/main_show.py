@@ -30,6 +30,13 @@ def configure_parser(sub_parsers: Any) -> None:  # noqa: ANN401
     options.disable_isa_check(p)
     options.allow_pure_python_wheel(p)
     options.ldpaths(p)
+    p.add_argument(
+        "--hardening",
+        dest="HARDENING",
+        action="store_true",
+        default=False,
+        help="Show RELRO, immediate binding, and x86 hardening properties for each ELF file",
+    )
     p.set_defaults(func=execute)
 
 
@@ -83,11 +90,80 @@ def _output_json(fn: str, winfo: WheelAbIInfo) -> None:
     print(json.dumps(result))
 
 
+def _hardening_status(*, value: bool | None) -> str:
+    if value is None:
+        return "unknown"
+    return "present" if value else "absent"
+
+
+def _file_count(count: int) -> str:
+    return f"{count} file" if count == 1 else f"{count} files"
+
+
+def _output_hardening_summary(winfo: WheelAbIInfo) -> None:
+    counts = {name: [0, 0] for name in ("RELRO", "NOW", "SHSTK", "IBT")}
+    for info in winfo.hardening.values():
+        properties = (
+            ("RELRO", info.relro),
+            ("NOW", info.immediate_binding),
+            ("SHSTK", info.shadow_stack if info.supports_x86_properties else None),
+            ("IBT", info.indirect_branch_tracking if info.supports_x86_properties else None),
+        )
+        for name, value in properties:
+            if value is True:
+                counts[name][0] += 1
+            elif value is False:
+                counts[name][1] += 1
+    lines = []
+    for name, (present, missing) in counts.items():
+        if present and missing:
+            lines.append(
+                f"  {name}: present in {_file_count(present)}, missing in {_file_count(missing)}.",
+            )
+    if not lines:
+        return
+
+    print()
+    print("This wheel contains ELF files with inconsistent hardening properties:")
+    print("\n".join(lines))
+    print()
+    print("Run auditwheel show --hardening for per-file details.")
+
+
+def _output_hardening(winfo: WheelAbIInfo) -> None:
+    rows = []
+    for member, info in winfo.hardening.items():
+        values = (
+            _hardening_status(value=info.relro),
+            _hardening_status(value=info.immediate_binding),
+            _hardening_status(value=info.shadow_stack) if info.supports_x86_properties else "N/A",
+            (
+                _hardening_status(value=info.indirect_branch_tracking)
+                if info.supports_x86_properties
+                else "N/A"
+            ),
+        )
+        rows.append((member.name, *values))
+
+    columns = ("ELF file", "RELRO", "NOW", "SHSTK", "IBT")
+    widths = [max(len(column), *(len(row[i]) for row in rows)) for i, column in enumerate(columns)]
+    print()
+    for row in (columns, *rows):
+        print(
+            "  ".join(
+                value.ljust(width) for value, width in zip(row, widths, strict=True)
+            ).rstrip(),
+        )
+
+
 def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     from auditwheel import json
     from auditwheel.error import NonPlatformWheelError, WheelToolsError
     from auditwheel.wheel_abi import analyze_wheel_abi
     from auditwheel.wheeltools import get_wheel_architecture, get_wheel_libc
+
+    if args.HARDENING and args.JSON:
+        parser.error("--hardening cannot be combined with --json")
 
     wheel_file: Path = args.WHEEL_FILE
     fn = wheel_file.name
@@ -120,6 +196,9 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             frozenset(),
             disable_isa_ext_check=args.DISABLE_ISA_EXT_CHECK,
             allow_graft=False,
+            # The text output reports inconsistent hardening properties by
+            # default; JSON output and its schema are unchanged.
+            collect_hardening=not args.JSON,
             args_ldpaths=args.LDPATHS,
         )
     except NonPlatformWheelError as e:
@@ -137,6 +216,10 @@ def execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         return 0
 
     policies = winfo.policies
+
+    _output_hardening_summary(winfo)
+    if args.HARDENING:
+        _output_hardening(winfo)
 
     libs_with_versions = [f"{k} with versions {v}" for k, v in winfo.versioned_symbols.items()]
 

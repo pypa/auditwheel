@@ -86,6 +86,24 @@ Inspecting a wheel: ::
 
     libffi.so.5
 
+Inspecting a wheel with per-file ELF hardening details: ::
+
+    $ auditwheel show example-1.0-cp312-cp312-manylinux_2_17_x86_64.whl --hardening
+
+    ELF file            RELRO    NOW      SHSTK    IBT
+    extension.so        present  absent   absent   absent
+
+Each ELF file listed in ``RECORD`` has its own row. ``SHSTK`` is shadow stack
+support and ``IBT`` is indirect branch tracking. These x86 properties are marked
+``N/A`` for other architectures. Properties that cannot be read are shown as
+``unknown``. This option only adds diagnostics and does not modify the wheel. It
+cannot be combined with ``--json``.
+
+The normal ``auditwheel show`` text output also prints a short summary when the
+wheel's ELF files disagree on a hardening property, such as ``SHSTK: present in
+23 files, missing in 1 file.``, and points to ``--hardening`` for the per-file
+details. The JSON output and schema are unchanged.
+
 Repairing a wheel. ::
 
     $ auditwheel repair cffi-1.5.2-cp35-cp35m-linux_x86_64.whl

@@ -13,9 +13,11 @@ from typing import TYPE_CHECKING, TypeVar
 from auditwheel import json
 from auditwheel.architecture import Architecture
 from auditwheel.elfutils import (
+    ElfHardening,
     elf_file_filter,
     elf_find_ucs2_symbols,
     elf_find_versioned_symbols,
+    elf_hardening,
     elf_is_python_extension,
     elf_references_pyfpe_jbuf,
 )
@@ -48,6 +50,7 @@ class WheelAbIInfo:
     executable_stack_policy: Policy
     graft_policy: Policy
     unknown_executable_stack: list[Path]
+    hardening: dict[Path, ElfHardening] = dataclasses.field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,7 @@ class WheelElfData:
     uses_pyfpe_jbuf: bool
     executable_stack: list[Path]
     unknown_executable_stack: list[Path]
+    hardening: dict[Path, ElfHardening] = dataclasses.field(default_factory=dict)
 
 
 def _fixup_elf_trees(
@@ -128,6 +132,8 @@ def get_wheel_elfdata(
     wheel_fn: Path,
     exclude: frozenset[str],
     args_ldpaths: str | None,
+    *,
+    collect_hardening: bool = False,
 ) -> WheelElfData:
     full_elftree: dict[Path, DynamicExecutable] = {}
     nonpy_elftree: dict[Path, DynamicExecutable] = {}
@@ -137,6 +143,7 @@ def get_wheel_elfdata(
     uses_pyfpe_jbuf = False
     executable_stack = []
     unknown_executable_stack = []
+    hardening: dict[Path, ElfHardening] = {}
     policies: WheelPolicies | None = None
 
     # Android is cross-compiled, so ldpaths should never be loaded from the build machine.
@@ -154,6 +161,9 @@ def get_wheel_elfdata(
 
         platform_wheel = False
         for fn, elf in elf_file_filter(ctx.iter_files()):
+            if collect_hardening:
+                hardening[fn] = elf_hardening(elf)
+
             # Check for invalid binary wheel format: no shared library should
             # be found in purelib
             so_name = fn.name
@@ -305,6 +315,7 @@ def get_wheel_elfdata(
         uses_pyfpe_jbuf,
         executable_stack,
         unknown_executable_stack,
+        hardening,
     )
 
 
@@ -531,8 +542,16 @@ def analyze_wheel_abi(
     allow_graft: bool,
     requested_policy_base_name: str | None = None,
     args_ldpaths: str | None = None,
+    collect_hardening: bool = False,
 ) -> WheelAbIInfo:
-    data = get_wheel_elfdata(libc, architecture, wheel_fn, exclude, args_ldpaths)
+    data = get_wheel_elfdata(
+        libc,
+        architecture,
+        wheel_fn,
+        exclude,
+        args_ldpaths,
+        collect_hardening=collect_hardening,
+    )
     policies = data.policies
     elftree_by_fn = data.full_elftree
     external_refs_by_fn = data.full_external_refs
@@ -653,6 +672,7 @@ def analyze_wheel_abi(
         executable_stack_policy,
         graft_policy,
         data.unknown_executable_stack,
+        data.hardening,
     )
 
 

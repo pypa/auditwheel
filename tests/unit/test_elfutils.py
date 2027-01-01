@@ -9,11 +9,14 @@ from zipfile import ZipFile
 import pytest
 from elftools.common.exceptions import ELFError
 from elftools.elf.elffile import ELFFile
+from elftools.elf.sections import NoteSection
 
 from auditwheel.elfutils import (
+    ElfHardening,
     elf_file_filter,
     elf_find_ucs2_symbols,
     elf_find_versioned_symbols,
+    elf_hardening,
     elf_read_dt_needed,
     elf_references_pyfpe_jbuf,
     get_undefined_symbols,
@@ -67,6 +70,90 @@ def test_elf_has_executable_stack_real_elf(architecture, stack_flags):
     modified_elf = ELFFile(BytesIO(data))
     expected = None if stack_flags is None else bool(stack_flags & 1)
     assert elf_has_executable_stack(modified_elf) is expected
+
+
+def test_elf_hardening():
+    elf = Mock()
+    elf.header = {"e_machine": "EM_X86_64"}
+    elf.iter_segments.return_value = [Mock(header=Mock(p_type="PT_GNU_RELRO"))]
+    tag = Mock()
+    tag.entry.d_tag = "DT_FLAGS_1"
+    tag.entry.d_val = 1
+    tag.d_flags = 1
+    elf.get_section_by_name.return_value.iter_tags.return_value = [tag]
+    prop = Mock(pr_type="GNU_PROPERTY_X86_FEATURE_1_AND", pr_datasz=4, pr_data=3)
+    note = Mock(spec=NoteSection)
+    note.iter_notes.return_value = [
+        {"n_type": "NT_GNU_PROPERTY_TYPE_0", "n_name": "GNU", "n_desc": [prop]},
+    ]
+    elf.iter_sections.return_value = [note]
+
+    assert elf_hardening(elf) == ElfHardening(True, True, True, True, True)
+
+
+@pytest.mark.parametrize(
+    ("features", "shadow_stack", "ibt"),
+    [(0, False, False), (1, False, True), (2, True, False), (3, True, True), (None, None, None)],
+)
+def test_elf_hardening_x86_properties(features, shadow_stack, ibt):
+    elf = Mock()
+    elf.header = {"e_machine": "EM_X86_64"}
+    elf.iter_segments.return_value = []
+    elf.get_section_by_name.return_value = None
+    with patch("auditwheel.elfutils._x86_feature_flags", return_value=features):
+        result = elf_hardening(elf)
+
+    assert result.relro is False
+    assert result.immediate_binding is False
+    assert result.shadow_stack is shadow_stack
+    assert result.indirect_branch_tracking is ibt
+    assert result.supports_x86_properties is True
+
+
+def test_elf_hardening_marks_non_x86_properties_not_applicable():
+    elf = Mock()
+    elf.header = {"e_machine": "EM_AARCH64"}
+    elf.iter_segments.return_value = []
+    elf.get_section_by_name.return_value = None
+    with patch("auditwheel.elfutils._x86_feature_flags") as feature_loader:
+        result = elf_hardening(elf)
+
+    feature_loader.assert_not_called()
+    assert result.supports_x86_properties is False
+    assert result.shadow_stack is None
+    assert result.indirect_branch_tracking is None
+
+
+def test_elf_hardening_absent_dynamic_tags():
+    elf = Mock()
+    elf.header = {"e_machine": "EM_X86_64"}
+    elf.iter_segments.return_value = []
+    elf.get_section_by_name.return_value = None
+    with patch("auditwheel.elfutils._x86_feature_flags", return_value=0):
+        assert elf_hardening(elf).immediate_binding is False
+
+
+@pytest.mark.parametrize(
+    ("tag_name", "flags", "expected"),
+    [
+        ("DT_BIND_NOW", 0, True),
+        ("DT_FLAGS", 8, True),
+        ("DT_FLAGS_1", 1, True),
+        ("DT_NEEDED", 8, False),
+        ("DT_FLAGS_1", 8, False),
+    ],
+)
+def test_elf_hardening_dynamic_tags(tag_name, flags, expected):
+    elf = Mock()
+    elf.header = {"e_machine": "EM_X86_64"}
+    elf.iter_segments.return_value = []
+    tag = Mock()
+    tag.entry.d_tag = tag_name
+    tag.entry.d_val = flags
+    tag.d_flags = flags
+    elf.get_section_by_name.return_value.iter_tags.return_value = [tag]
+    with patch("auditwheel.elfutils._x86_feature_flags", return_value=0):
+        assert elf_hardening(elf).immediate_binding is expected
 
 
 class MockSymbol(dict[str, Any]):

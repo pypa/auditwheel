@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeVar
 
 from elftools.common.exceptions import ELFError
 from elftools.elf.dynamic import DynamicSection
 from elftools.elf.elffile import ELFFile
 from elftools.elf.gnuversions import GNUVerNeedSection
-from elftools.elf.sections import Section, SymbolTableSection
+from elftools.elf.sections import NoteSection, Section, SymbolTableSection
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -25,6 +26,66 @@ def _get_section_by_type(elf: ELFFile, type_: type[_SectionT]) -> _SectionT | No
     if TYPE_CHECKING:
         assert section is None or isinstance(section, type_)
     return section
+
+
+@dataclass(frozen=True)
+class ElfHardening:
+    relro: bool | None
+    immediate_binding: bool | None
+    shadow_stack: bool | None
+    indirect_branch_tracking: bool | None
+    supports_x86_properties: bool
+
+
+def _x86_feature_flags(elf: ELFFile) -> int | None:
+    """Read the combined x86 feature mask, or None if it is unreadable."""
+    features = 0
+    try:
+        for section in elf.iter_sections():
+            if not isinstance(section, NoteSection):
+                continue
+            for note in section.iter_notes():
+                if note["n_type"] != "NT_GNU_PROPERTY_TYPE_0" or note["n_name"] != "GNU":
+                    continue
+                for prop in note["n_desc"]:
+                    if prop.pr_type == "GNU_PROPERTY_X86_FEATURE_1_AND" and prop.pr_datasz == 4:
+                        features |= prop.pr_data
+    except (ELFError, KeyError, TypeError, ValueError):
+        return None
+    return features
+
+
+def elf_hardening(elf: ELFFile) -> ElfHardening:
+    """Summarize hardening metadata, using None for properties that are unreadable."""
+    try:
+        relro = any(segment.header.p_type == "PT_GNU_RELRO" for segment in elf.iter_segments())
+    except (ELFError, TypeError, ValueError):
+        relro = None
+
+    try:
+        immediate_binding = False
+        dynamic = _get_section_by_type(elf, DynamicSection)
+        if dynamic is not None:
+            for tag in dynamic.iter_tags():
+                if tag.entry.d_tag == "DT_BIND_NOW":
+                    immediate_binding = True
+                flags = getattr(tag, "d_flags", 0) | getattr(tag.entry, "d_val", 0)
+                if (tag.entry.d_tag == "DT_FLAGS" and flags & 8) or (
+                    tag.entry.d_tag == "DT_FLAGS_1" and flags & 1
+                ):
+                    immediate_binding = True
+    except (ELFError, TypeError, ValueError):
+        immediate_binding = None
+
+    supports_x86 = elf.header["e_machine"] in {"EM_386", "EM_X86_64"}
+    features = _x86_feature_flags(elf) if supports_x86 else None
+    return ElfHardening(
+        relro=relro,
+        immediate_binding=immediate_binding,
+        shadow_stack=None if features is None else bool(features & 2),
+        indirect_branch_tracking=None if features is None else bool(features & 1),
+        supports_x86_properties=supports_x86,
+    )
 
 
 def elf_read_dt_needed(fn: Path) -> list[str]:
